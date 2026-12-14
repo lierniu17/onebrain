@@ -1,0 +1,54 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "onebrain"
+version = "0.1.0"
+description = "Self-hosted universal personal memory & multi-scenario brain hub for every AI agent (Markdown + SQLite WAL + Dual MCP + Universal Inbox)."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "pydantic>=2.9.0",
+    "starlette>=0.40.0",
+    "uvicorn>=0.32.0",
+    "pyyaml>=6.0.2",
+    "httpx>=0.27.2",
+    "python-multipart>=0.0.12",
+]
+
+[project.scripts]
+onebrain = "onebrain.cli:main"
+upb = "onebrain.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "ruff>=0.7.0",
+    "mypy>=1.13.0",
+    "types-PyYAML>=6.0.12",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/onebrain"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "B", "UP"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unused_ignores = true
+mypy_path = "src"
+packages = ["onebrain"]
