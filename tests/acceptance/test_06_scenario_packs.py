@@ -74,13 +74,23 @@ def test_bill_pack_exact_integer_cents_dedup_refund_and_internal_transfer(tmp_pa
             domain="bill",
             title="淘宝数据线",
             tags=["life", "shopping"],
-            payload={"amount_cents": 1990, "currency": "CNY", "tx_type": "expense", "category": "日用"},
+            payload={
+                "amount_cents": 1990,
+                "currency": "CNY",
+                "tx_type": "expense",
+                "category": "日用",
+            },
         )
         brain.record_add(
             domain="bill",
             title="淘宝数据线退款",
             tags=["life", "shopping"],
-            payload={"amount_cents": 1990, "currency": "CNY", "tx_type": "refund", "category": "日用"},
+            payload={
+                "amount_cents": 1990,
+                "currency": "CNY",
+                "tx_type": "refund",
+                "category": "日用",
+            },
         )
         # 3. Credit card repayment (internal transfer MUST be excluded from net expense)
         brain.record_add(
@@ -94,7 +104,12 @@ def test_bill_pack_exact_integer_cents_dedup_refund_and_internal_transfer(tmp_pa
             domain="bill",
             title="地铁通勤",
             tags=["life", "work"],
-            payload={"amount_cents": 1020, "currency": "CNY", "tx_type": "expense", "category": "交通"},
+            payload={
+                "amount_cents": 1020,
+                "currency": "CNY",
+                "tx_type": "expense",
+                "category": "交通",
+            },
         )
 
         res = brain.record_query(domain="bill", aggregate=True)

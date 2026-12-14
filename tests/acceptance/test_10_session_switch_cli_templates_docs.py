@@ -60,7 +60,9 @@ def test_clean_dir_init_idempotency_and_five_client_templates(tmp_path: Path) ->
     )
     # Human edits PROFILE.md and adds a memory
     profile = home / "PROFILE.md"
-    profile.write_text(profile.read_text(encoding="utf-8") + "\n- 人类自定义珍贵内容\n", encoding="utf-8")
+    profile.write_text(
+        profile.read_text(encoding="utf-8") + "\n- 人类自定义珍贵内容\n", encoding="utf-8"
+    )
 
     # 2nd init MUST be idempotent & preserve human edit
     subprocess.run(
@@ -118,7 +120,9 @@ def test_clean_dir_init_idempotency_and_five_client_templates(tmp_path: Path) ->
     dsh_cfg = yaml.safe_load((target / "dsh" / "cordis.patch.yml").read_text(encoding="utf-8"))
     assert isinstance(dsh_cfg, dict) and dsh_cfg
 
-    claude_cfg = json.loads((target / "claude" / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    claude_cfg = json.loads(
+        (target / "claude" / ".claude" / "settings.json").read_text(encoding="utf-8")
+    )
     assert "mcpServers" in claude_cfg or "hooks" in claude_cfg
     assert (target / "claude" / "CLAUDE.md").is_file()
 
@@ -126,7 +130,9 @@ def test_clean_dir_init_idempotency_and_five_client_templates(tmp_path: Path) ->
     assert "mcp_servers" in codex_cfg
     assert (target / "codex" / "AGENTS.md").is_file()
 
-    cursor_mcp = json.loads((target / "cursor" / ".cursor" / "mcp.json").read_text(encoding="utf-8"))
+    cursor_mcp = json.loads(
+        (target / "cursor" / ".cursor" / "mcp.json").read_text(encoding="utf-8")
+    )
     assert "mcpServers" in cursor_mcp
     assert (target / "cursor" / ".cursor" / "rules" / "onebrain.mdc").is_file()
 
@@ -161,7 +167,20 @@ def test_skill_docker_and_doc_consistency() -> None:
 
     # 4. README.md anti-hallucination check: verify documented CLI subcommands & MCP tools match actual implementation
     readme_text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-    for required_cmd in ("onebrain init", "onebrain mcp", "onebrain serve", "onebrain connect", "onebrain backup", "onebrain forget"):
+    for required_cmd in (
+        "onebrain init",
+        "onebrain mcp",
+        "onebrain serve",
+        "onebrain connect",
+        "onebrain backup",
+        "onebrain forget",
+    ):
         assert required_cmd in readme_text, f"Missing '{required_cmd}' in README.md"
-    for required_tool in ("get_bootstrap_context", "memory_add", "memory_search", "intent_create", "record_add"):
+    for required_tool in (
+        "get_bootstrap_context",
+        "memory_add",
+        "memory_search",
+        "intent_create",
+        "record_add",
+    ):
         assert required_tool in skill_text, f"Missing MCP tool '{required_tool}' in SKILL.md"

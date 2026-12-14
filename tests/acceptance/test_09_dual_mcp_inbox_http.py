@@ -54,14 +54,26 @@ def test_real_stdio_mcp_subprocess_and_disk_persistence_across_restart(tmp_path:
                 "jsonrpc": "2.0",
                 "id": 1,
                 "method": "initialize",
-                "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "test", "version": "0.1"}},
+                "params": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": {"name": "test", "version": "0.1"},
+                },
             },
         )
         assert "result" in init_res
 
-        tools_res = _stdio_rpc(p1, {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        tools_res = _stdio_rpc(
+            p1, {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
+        )
         tool_names = {t["name"] for t in tools_res["result"]["tools"]}
-        assert {"get_bootstrap_context", "memory_add", "memory_search", "intent_create", "record_add"} <= tool_names
+        assert {
+            "get_bootstrap_context",
+            "memory_add",
+            "memory_search",
+            "intent_create",
+            "record_add",
+        } <= tool_names
 
         add_res = _stdio_rpc(
             p1,
@@ -71,7 +83,10 @@ def test_real_stdio_mcp_subprocess_and_disk_persistence_across_restart(tmp_path:
                 "method": "tools/call",
                 "params": {
                     "name": "memory_add",
-                    "arguments": {"content": "跨重启持久化验证：记住买冰美式不加糖", "tags": ["life"]},
+                    "arguments": {
+                        "content": "跨重启持久化验证：记住买冰美式不加糖",
+                        "tags": ["life"],
+                    },
                 },
             },
         )
@@ -96,7 +111,11 @@ def test_real_stdio_mcp_subprocess_and_disk_persistence_across_restart(tmp_path:
                 "jsonrpc": "2.0",
                 "id": 1,
                 "method": "initialize",
-                "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "test2", "version": "0.1"}},
+                "params": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": {"name": "test2", "version": "0.1"},
+                },
             },
         )
         search_res = _stdio_rpc(
@@ -128,7 +147,18 @@ def test_real_streamable_http_mcp_auth_bind_guard_and_inbox(tmp_path: Path) -> N
 
     # Refuses non-loopback bind without auth token
     bad_bind = subprocess.run(
-        [sys.executable, "-m", "onebrain.cli", "serve", "--home", str(tmp_path), "--host", "0.0.0.0", "--port", str(_free_port())],
+        [
+            sys.executable,
+            "-m",
+            "onebrain.cli",
+            "serve",
+            "--home",
+            str(tmp_path),
+            "--host",
+            "0.0.0.0",
+            "--port",
+            str(_free_port()),
+        ],
         env=env,
         capture_output=True,
         text=True,
@@ -168,10 +198,17 @@ def test_real_streamable_http_mcp_auth_bind_guard_and_inbox(tmp_path: Path) -> N
             except Exception:
                 time.sleep(0.1)
         else:
-            raise AssertionError(f"HTTP server failed to start: {proc.stderr.read() if proc.stderr else ''}")
+            raise AssertionError(
+                f"HTTP server failed to start: {proc.stderr.read() if proc.stderr else ''}"
+            )
 
         # Missing & wrong token MUST return 401
-        assert httpx.post(f"{base_url}/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).status_code == 401
+        assert (
+            httpx.post(
+                f"{base_url}/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+            ).status_code
+            == 401
+        )
         assert (
             httpx.post(
                 f"{base_url}/mcp",
@@ -192,7 +229,11 @@ def test_real_streamable_http_mcp_auth_bind_guard_and_inbox(tmp_path: Path) -> N
                 "jsonrpc": "2.0",
                 "id": 1,
                 "method": "initialize",
-                "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "kimi", "version": "1.0"}},
+                "params": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": {"name": "kimi", "version": "1.0"},
+                },
             },
         )
         assert r_init.status_code == 200
@@ -205,7 +246,10 @@ def test_real_streamable_http_mcp_auth_bind_guard_and_inbox(tmp_path: Path) -> N
                 "jsonrpc": "2.0",
                 "id": 2,
                 "method": "tools/call",
-                "params": {"name": "memory_add", "arguments": {"content": "通过 Remote MCP 写入的一条云端记忆"}},
+                "params": {
+                    "name": "memory_add",
+                    "arguments": {"content": "通过 Remote MCP 写入的一条云端记忆"},
+                },
             },
         )
         assert r_call.status_code == 200
@@ -237,7 +281,11 @@ def test_real_streamable_http_mcp_auth_bind_guard_and_inbox(tmp_path: Path) -> N
         mp = httpx.post(
             f"{base_url}/inbox",
             headers=auth_headers,
-            data={"content": "豆包截屏上传", "channel": "doubao_backtap", "idempotency_key": "mp-001"},
+            data={
+                "content": "豆包截屏上传",
+                "channel": "doubao_backtap",
+                "idempotency_key": "mp-001",
+            },
             files={"file": ("shot.png", b"\x89PNG\r\n\x1a\nFAKE_PNG_DATA", "image/png")},
         )
         assert mp.status_code == 200

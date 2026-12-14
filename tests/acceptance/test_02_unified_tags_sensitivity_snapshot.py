@@ -44,7 +44,9 @@ def test_sensitivity_enforcement_zero_leakage(tmp_path: Path) -> None:
             encoding="utf-8",
         )
         brain.memory_add("常规日程：每周二早上有同步会", tags=["work"], sensitivity="normal")
-        brain.memory_add("体检尿酸值 460 需要控制嘌呤", tags=["life", "health"], sensitivity="private")
+        brain.memory_add(
+            "体检尿酸值 460 需要控制嘌呤", tags=["life", "health"], sensitivity="private"
+        )
         brain.memory_add("核心客户底价 88 万不可外泄", tags=["work"], sensitivity="confidential")
 
         snap_normal = brain.get_bootstrap_context(max_sensitivity="normal")

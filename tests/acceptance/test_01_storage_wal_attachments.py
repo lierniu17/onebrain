@@ -80,8 +80,11 @@ def test_concurrent_wal_writes_succeed_without_lock_errors(tmp_path: Path) -> No
     brain = OneBrain(tmp_path)
     brain.init_workspace()
     try:
+
         def worker(idx: int) -> str:
-            res = brain.memory_add(f"并发写入条目编号 {idx}：今天完成接口测试", tags=["work", f"w{idx}"])
+            res = brain.memory_add(
+                f"并发写入条目编号 {idx}：今天完成接口测试", tags=["work", f"w{idx}"]
+            )
             return str(res["id"])
 
         with ThreadPoolExecutor(max_workers=8) as pool:

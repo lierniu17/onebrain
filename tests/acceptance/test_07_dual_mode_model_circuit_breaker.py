@@ -17,7 +17,9 @@ class _FakeDigestAdapter:
     def digest_inbox_item(self, item: dict[str, object]) -> DigestOutput:
         self.calls += 1
         return DigestOutput(
-            memories=[{"content": "老张下周三去上海出差", "tags": ["work", "people"], "importance": 6}],
+            memories=[
+                {"content": "老张下周三去上海出差", "tags": ["work", "people"], "importance": 6}
+            ],
             records=[
                 {
                     "domain": "bill",
@@ -90,7 +92,10 @@ def test_self_digest_mode_circuit_breaker_anti_loop_and_audit_logs(tmp_path: Pat
         assert r1["status"] == "digested"
         assert adapter.calls == 1
         assert brain.memory_search("老张")
-        assert brain.record_query(domain="bill", aggregate=True)["aggregation"]["net_expense_cents"] == 24000
+        assert (
+            brain.record_query(domain="bill", aggregate=True)["aggregation"]["net_expense_cents"]
+            == 24000
+        )
         assert brain.intent_match("超市买猫粮")
 
         # Self-loop header MUST be rejected before invoking adapter

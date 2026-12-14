@@ -47,8 +47,8 @@ def test_standing_intents_lifecycle_cooldown_budget_and_expiry(tmp_path: Path) -
         hits1 = brain.intent_match("今天下午准备发版了", now=t0)
         assert [h["id"] for h in hits1] == [work_intent["id"]]
 
-        # Within 24h cooldown -> MUST NOT fire again
-        hits_cool = brain.intent_match("再确认一下发版步骤", now=t0 + 3600)
+        # Within 24h cooldown (and before rent_intent's trigger_at=t0+3600) -> MUST NOT fire work_intent again
+        hits_cool = brain.intent_match("再确认一下发版步骤", now=t0 + 1800)
         assert work_intent["id"] not in [h["id"] for h in hits_cool]
 
         # At t0 + 3600, private rent_intent fires only when sensitivity allows private
