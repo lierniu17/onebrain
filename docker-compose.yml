@@ -1,0 +1,26 @@
+services:
+  onebrain:
+    build: .
+    container_name: onebrain
+    restart: unless-stopped
+    ports:
+      # Recommended: bind to Tailscale / loopback interface rather than public internet
+      - "127.0.0.1:8765:8765"
+    environment:
+      ONEBRAIN_HOME: /data/onebrain
+      # REQUIRED when binding 0.0.0.0 inside container (replace with a strong random secret)
+      ONEBRAIN_AUTH_TOKEN: "${ONEBRAIN_AUTH_TOKEN:?Set ONEBRAIN_AUTH_TOKEN before starting}"
+      # Optional Self-Digest Mode (leave empty for Pure Kernel Mode with 0 LLM calls)
+      ONEBRAIN_MODEL_BASE_URL: "${ONEBRAIN_MODEL_BASE_URL:-}"
+      ONEBRAIN_MODEL_API_KEY: "${ONEBRAIN_MODEL_API_KEY:-}"
+      ONEBRAIN_MODEL_NAME: "${ONEBRAIN_MODEL_NAME:-}"
+    volumes:
+      - onebrain_data:/data/onebrain
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  onebrain_data:
