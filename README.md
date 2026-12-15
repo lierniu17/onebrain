@@ -56,7 +56,8 @@ uv run onebrain serve --home ~/.onebrain --host 127.0.0.1 --port 8765
 | `onebrain consolidate` | Run nightly consolidation sweep (stages `patch`/`remove` to `pending_edits`) |
 | `onebrain pending list \| approve <id> \| reject <id>` | Review and resolve staged memory edits and external actions |
 | `onebrain forget [--entry-id ID \| --source-ref REF]` | Cascading purge across SQLite, FTS5, Markdown, inbox, and unreferenced attachments |
-| `onebrain pack list` | List registered Scenario Packs (built-in: `meeting`, `bill`) |
+| `onebrain pack list` | Legacy alias for listing active plugins |
+| `onebrain plugin list \| enable \| disable \| pin \| unpin \| trust \| create \| remove` | Manage built-in & user zero-code `plugin.yaml` / trusted `plugin.py` plugins |
 | `onebrain backup --out DIR` | Create consistent SQLite `VACUUM INTO` hot backup + Markdown copy + integrity check |
 | `onebrain memory add <text>` / `onebrain search <query>` | Quick CLI-mode memory capture & FTS5 search |
 | `onebrain record add --domain D --title T` / `onebrain bill add --amount-cents N --title T` | Quick CLI-mode structured record / integer-cent bill entry |

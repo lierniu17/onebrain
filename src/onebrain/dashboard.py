@@ -330,6 +330,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 
       <nav class="tabs" id="tabBar">
         <button class="tab active" data-tab="memories">记忆库 <span class="badge-count" id="cntMemories">0</span></button>
+        <button class="tab" data-tab="plugins">插件管理 <span class="badge-count" id="cntPlugins">0</span></button>
         <button class="tab" data-tab="agents">Agent 权限 <span class="badge-count" id="cntAgents">0</span></button>
         <button class="tab" data-tab="core">核心档案 <span class="badge-count">4</span></button>
         <button class="tab" data-tab="records">场景记录 <span class="badge-count" id="cntRecords">0</span></button>
@@ -375,12 +376,33 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <div id="memoryList"></div>
       </section>
 
+      <!-- Tab 1.2: Plugins -->
+      <section id="panel-plugins" class="hidden">
+        <div class="card">
+          <div class="card-header">
+            <strong>🧩 新建 / 编辑零代码插件 (plugin.yaml · 无需重启任何 Agent，即装即用)</strong>
+            <span class="meta-row">所有插件共用固定 MCP 路由，不膨胀工具列表</span>
+          </div>
+          <div class="chips" style="margin-bottom:10px;">
+            <span class="chip" onclick="loadPluginTemplate('reading')">📖 模板: 读书笔记 (reading)</span>
+            <span class="chip" onclick="loadPluginTemplate('fitness')">🏋️ 模板: 健身打卡 (fitness)</span>
+            <span class="chip" onclick="loadPluginTemplate('travel')">✈️ 模板: 旅行清单 (travel)</span>
+          </div>
+          <textarea id="pluginYamlInput" rows="10" style="width:100%;font-family:var(--mono);font-size:12px;margin-bottom:10px;" placeholder="粘贴或点上方模板生成 plugin.yaml ..."></textarea>
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+            <span class="meta-row">支持字段类型: string / integer / number / boolean / list / object · 聚合: count / sum / avg / min / max / latest / checklist_progress</span>
+            <button class="primary" id="btnSavePlugin">+ 安装 / 更新插件</button>
+          </div>
+        </div>
+        <div id="pluginsList"></div>
+      </section>
+
       <!-- Tab 1.5: Agent Permissions -->
       <section id="panel-agents" class="hidden">
         <div class="card">
           <div class="card-header">
-            <strong>按 Agent 控制读写权限（记忆 / 会议 / 账单 / 提醒 / 隐私上限）</strong>
-            <span class="meta-row">首次通过 MCP 连接的 Agent 会自动出现在下方，也可提前添加规则</span>
+            <strong>按 Agent 控制读写权限（记忆 / 各已启用插件 / 提醒 / 隐私上限）</strong>
+            <span class="meta-row">首次通过 MCP 连接的 Agent 会自动出现在下方，也可提前添加规则；禁用的插件不会出现在该 Agent 的冷启动上下文中</span>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
             <input id="newAgentId" placeholder="输入 Agent ID（如 antigravity, kimi, cursor）..." style="flex:1;min-width:200px;" />
@@ -406,6 +428,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 
       <!-- Tab 3: Scenario Records -->
       <section id="panel-records" class="hidden">
+        <div class="chips" id="recordDomainChips"></div>
         <div id="packSummary"></div>
         <div id="recordsList"></div>
       </section>
@@ -448,7 +471,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 
   <script>
     const TOKEN_KEY = "onebrain_auth_token";
-    let state = { overview: null, activeTag: "", activeTab: "memories" };
+    let state = { overview: null, activeTag: "", activeDomain: "", activeTab: "memories" };
 
     function esc(s) {
       return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -515,6 +538,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       document.getElementById("homePath").textContent = d.home;
       document.getElementById("modeBadge").textContent = "mode: " + d.model_mode;
       document.getElementById("cntMemories").textContent = d.stats.active_memories;
+      document.getElementById("cntPlugins").textContent = `${d.stats.plugins_enabled || 0}/${d.stats.plugins_total || 0}`;
       document.getElementById("cntAgents").textContent = d.stats.agents_count || 0;
       document.getElementById("cntRecords").textContent = d.stats.total_records;
       document.getElementById("cntIntents").textContent = d.stats.armed_intents;
@@ -522,18 +546,19 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 
       document.getElementById("statsGrid").innerHTML = [
         ["活跃记忆", d.stats.active_memories, "accent"],
+        ["已启插件", `${d.stats.plugins_enabled || 0}/${d.stats.plugins_total || 0}`, ""],
         ["已控 Agent", d.stats.agents_count || 0, ""],
         ["场景记录", d.stats.total_records, ""],
         ["有效提醒", d.stats.armed_intents, ""],
         ["待审批项", d.stats.pending_edits, d.stats.pending_edits > 0 ? "warn" : ""],
-        ["收件箱", d.stats.inbox_total, ""],
       ].map(([l, v, cls]) => `<div class="stat"><div class="label">${l}</div><div class="value ${cls}">${v}</div></div>`).join("");
 
       renderTagChips(d.tags);
       renderMemories(d.memories);
-      renderAgents(d.agent_policies || []);
+      renderPlugins(d.plugins || []);
+      renderAgents(d.agent_policies || [], d.plugins || []);
       renderCoreFiles(d.core_files);
-      renderRecords(d.records, d.pack_aggregations);
+      renderRecords(d.records, d.pack_aggregations, d.plugins || []);
       renderIntents(d.intents);
       renderPending(d.pending);
       renderOps(d);
@@ -615,43 +640,81 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       }).join("");
     }
 
-    function renderRecords(records, aggs) {
+    function renderRecords(records, aggs, plugins) {
+      const pluginMap = Object.fromEntries((plugins || []).map(p => [p.domain, p]));
+      const domains = Array.from(new Set((records || []).map(r => r.domain))).sort();
+      const chipBox = document.getElementById("recordDomainChips");
+      let chipHtml = `<span class="chip ${state.activeDomain === '' ? 'active' : ''}" onclick="setRecordDomain('')">全部场景 (${records.length})</span>`;
+      for (const dom of domains) {
+        const p = pluginMap[dom];
+        const cnt = records.filter(r => r.domain === dom).length;
+        const label = p ? `${p.icon || '🧩'} ${p.title} (${cnt})` : `${dom} (${cnt})`;
+        chipHtml += `<span class="chip ${state.activeDomain === dom ? 'active' : ''}" onclick="setRecordDomain('${esc(dom)}')">${esc(label)}</span>`;
+      }
+      chipBox.innerHTML = chipHtml;
+
       const sumBox = document.getElementById("packSummary");
       const cards = [];
-      if (aggs.bill) {
-        const b = aggs.bill;
-        const cats = Object.entries(b.by_category_cents || {})
-          .map(([k, v]) => `<span class="pill">${esc(k)}: ${(v/100).toFixed(2)}</span>`).join(" ");
-        cards.push(`
-          <div class="card">
-            <div class="card-header"><strong>💰 账单汇总 (Bill Pack · 整数分精算)</strong><span class="pill normal">净支出 ¥${esc(b.net_expense_display)}</span></div>
-            <div class="meta-row">总支出 ¥${(b.gross_expense_cents/100).toFixed(2)} · 退款回冲 ¥${(b.refund_cents/100).toFixed(2)} · 内部流转 ¥${(b.internal_transfer_cents/100).toFixed(2)}</div>
-            <div class="meta-row" style="margin-top:8px;">${cats}</div>
-          </div>
-        `);
-      }
-      if (aggs.meeting) {
-        const m = aggs.meeting;
-        cards.push(`
-          <div class="card">
-            <div class="card-header"><strong>📋 会议汇总 (Meeting Pack)</strong><span class="pill agent">未闭环待办 ${m.open_action_items}</span></div>
-            <div class="meta-row">累计会议 ${m.total_meetings} 场 · 沉淀决策 ${m.total_decisions} 条</div>
-          </div>
-        `);
+      for (const [dom, agg] of Object.entries(aggs || {})) {
+        if (state.activeDomain && state.activeDomain !== dom) continue;
+        const p = pluginMap[dom];
+        const title = p ? `${p.icon || '🧩'} ${p.title} (${dom})` : dom;
+        if (dom === "bill" && agg.net_expense_display !== undefined) {
+          const cats = Object.entries(agg.by_category_cents || {})
+            .map(([k, v]) => `<span class="pill">${esc(k)}: ${(v/100).toFixed(2)}</span>`).join(" ");
+          cards.push(`
+            <div class="card">
+              <div class="card-header"><strong>${esc(title)} · 整数分精算</strong><span class="pill normal">净支出 ¥${esc(agg.net_expense_display)}</span></div>
+              <div class="meta-row">总支出 ¥${(agg.gross_expense_cents/100).toFixed(2)} · 退款回冲 ¥${(agg.refund_cents/100).toFixed(2)} · 内部流转 ¥${(agg.internal_transfer_cents/100).toFixed(2)}</div>
+              <div class="meta-row" style="margin-top:8px;">${cats}</div>
+            </div>
+          `);
+        } else if (dom === "meeting" && agg.total_meetings !== undefined) {
+          cards.push(`
+            <div class="card">
+              <div class="card-header"><strong>${esc(title)}</strong><span class="pill agent">未闭环待办 ${agg.open_action_items}</span></div>
+              <div class="meta-row">累计会议 ${agg.total_meetings} 场 · 沉淀决策 ${agg.total_decisions} 条</div>
+            </div>
+          `);
+        } else {
+          const pills = Object.entries(agg || {}).map(([k, v]) => {
+            if (v && typeof v === "object" && "done" in v && "total" in v) {
+              return `<span class="pill owner">${esc(k)}: ${v.done}/${v.total} (${v.percent}%)</span>`;
+            }
+            if (v && typeof v === "object") {
+              return `<span class="pill">${esc(k)}: ${esc(JSON.stringify(v))}</span>`;
+            }
+            return `<span class="pill">${esc(k)}: ${esc(v ?? "-")}</span>`;
+          }).join(" ");
+          cards.push(`
+            <div class="card">
+              <div class="card-header"><strong>${esc(title)}</strong><span class="pill">${esc(p?.view || 'cards')}</span></div>
+              <div class="meta-row">${pills}</div>
+            </div>
+          `);
+        }
       }
       sumBox.innerHTML = cards.join("");
 
+      const filtered = state.activeDomain ? records.filter(r => r.domain === state.activeDomain) : records;
       const listBox = document.getElementById("recordsList");
-      if (!records.length) {
+      if (!filtered.length) {
         listBox.innerHTML = `<div class="empty">暂无结构化场景记录</div>`;
         return;
       }
-      listBox.innerHTML = records.map(r => {
+      listBox.innerHTML = filtered.map(r => {
+        const p = pluginMap[r.domain];
         let extra = "";
-        if (r.domain === "study_plan" && Array.isArray(r.payload?.steps)) {
-          extra = `<ul class="step-list">` + r.payload.steps.map(s =>
-            `<li class="step-item"><span>${s.status === "done" ? "✅" : "⬜"}</span><span>${esc(s.order)}. ${esc(s.item)}</span></li>`
+        if (Array.isArray(r.payload?.steps)) {
+          extra = `<ul class="step-list">` + r.payload.steps.map((s, idx) =>
+            `<li class="step-item"><span>${(s.status === "done" || s.done) ? "✅" : "⬜"}</span><span>${esc(s.order ?? (idx + 1))}. ${esc(s.item ?? s.task ?? s)}</span></li>`
           ).join("") + `</ul>`;
+        } else if (p?.view === "metrics" && Object.keys(r.metrics || {}).length) {
+          const mPills = Object.entries(r.metrics).map(([k, v]) => {
+            const unit = p?.fields?.[k]?.unit || "";
+            return `<span class="pill normal">${esc(k)}: ${esc(v)}${esc(unit)}</span>`;
+          }).join(" ");
+          extra = `<div class="meta-row" style="margin:6px 0 8px;">${mPills}</div><pre class="md-pre" style="max-height:140px;">${esc(JSON.stringify(r.payload, null, 2))}</pre>`;
         } else {
           extra = `<pre class="md-pre" style="max-height:180px;">${esc(JSON.stringify(r.payload, null, 2))}</pre>`;
         }
@@ -660,7 +723,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
             <div class="card-header">
               <strong>${esc(r.title)}</strong>
               <div class="meta-row">
-                <span class="pill agent">${esc(r.domain)}</span>
+                <span class="pill agent">${esc(p?.icon || '')} ${esc(r.domain)}</span>
                 <span class="pill ${esc(r.sensitivity)}">${esc(r.sensitivity)}</span>
                 ${(r.tags || []).map(t => `<span class="pill">#${esc(t)}</span>`).join("")}
               </div>
@@ -669,6 +732,13 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           </div>
         `;
       }).join("");
+    }
+
+    function setRecordDomain(dom) {
+      state.activeDomain = dom;
+      if (state.overview) {
+        renderRecords(state.overview.records, state.overview.pack_aggregations, state.overview.plugins || []);
+      }
     }
 
     function renderIntents(intents) {
@@ -769,17 +839,193 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       }
     }
 
-    function renderAgents(agents) {
+    const PLUGIN_TEMPLATES = {
+      reading: `name: reading
+domain: reading
+title: 读书与技术笔记
+category: life
+icon: "📖"
+description: 记录读过的书、核心摘录、评分与阅读进度
+triggers: ["读书", "书评", "阅读", "摘录", "reading", "book"]
+default_sensitivity: normal
+memory_bridge: index_summary
+view: metrics
+fields:
+  author:
+    type: string
+  rating:
+    type: integer
+    min: 1
+    max: 5
+    metric: true
+  status:
+    type: string
+    default: reading
+    enum: [reading, finished, paused]
+  takeaway:
+    type: string
+aggregations:
+  - name: total_books
+    op: count
+  - name: avg_rating
+    op: avg
+    field: rating`,
+      fitness: `name: fitness
+domain: fitness
+title: 健身与运动打卡
+category: life
+icon: "🏋️"
+description: 记录跑步、力量训练时长、消耗卡路里与感受
+triggers: ["健身", "运动", "跑步", "力量", "fitness", "workout"]
+default_sensitivity: normal
+memory_bridge: index_summary
+view: metrics
+fields:
+  activity:
+    type: string
+    required: true
+  duration_min:
+    type: integer
+    min: 1
+    max: 600
+    metric: true
+    unit: min
+  calories:
+    type: integer
+    min: 0
+    metric: true
+    unit: kcal
+  note:
+    type: string
+aggregations:
+  - name: total_sessions
+    op: count
+  - name: total_minutes
+    op: sum
+    field: duration_min
+  - name: avg_minutes
+    op: avg
+    field: duration_min`,
+      travel: `name: travel
+domain: travel
+title: 旅行计划与清单
+category: life
+icon: "✈️"
+description: 管理出行目的地、预算与分步打包清单
+triggers: ["旅行", "出差", "机票", "酒店", "travel", "trip"]
+default_sensitivity: normal
+memory_bridge: index_summary
+view: checklist
+fields:
+  destination:
+    type: string
+    required: true
+  steps:
+    type: list
+  note:
+    type: string
+aggregations:
+  - name: checklist_progress
+    op: checklist_progress
+    field: steps`,
+    };
+
+    function loadPluginTemplate(key) {
+      document.getElementById("pluginYamlInput").value = PLUGIN_TEMPLATES[key] || "";
+      toast("已加载模板: " + key);
+    }
+
+    function editPluginYaml(domain) {
+      const p = (state.overview?.plugins || []).find(x => x.domain === domain);
+      if (p && p.raw_yaml) {
+        document.getElementById("pluginYamlInput").value = p.raw_yaml;
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        toast("已载入 " + domain + " 的 plugin.yaml");
+      }
+    }
+
+    function renderPlugins(plugins) {
+      const box = document.getElementById("pluginsList");
+      if (!plugins || !plugins.length) {
+        box.innerHTML = `<div class="empty">暂无已安装插件</div>`;
+        return;
+      }
+      box.innerHTML = plugins.map(p => {
+        const dom = esc(p.domain);
+        const needTrust = p.has_python_code && p.source === "user" && !p.trusted;
+        const fieldList = Object.entries(p.fields || {}).map(([k, v]) => `${k}:${v.type || 'any'}`).join(", ") || "自由字段";
+        return `
+          <div class="card">
+            <div class="card-header">
+              <div class="meta-row">
+                <strong style="font-size:15px;color:var(--text);">${esc(p.icon || '🧩')} ${esc(p.title)}</strong>
+                <span class="pill agent">${dom}</span>
+                <span class="pill">${p.kind === 'python' ? 'Python 扩展' : 'YAML 零代码'}</span>
+                <span class="pill">${p.source === 'builtin' ? '内置' : '用户自定义'}</span>
+                <span class="pill ${p.memory_bridge === 'index_summary' ? 'owner' : ''}">${p.memory_bridge === 'index_summary' ? '同步入记忆检索' : '仅结构化表'}</span>
+                <span class="pill ${p.enabled ? 'owner' : 'expired'}">${p.enabled ? '已启用' : '已停用'}</span>
+                ${needTrust ? '<span class="pill confidential">⚠️ 未信任 Python 代码</span>' : ''}
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                ${needTrust ? `<button class="success" onclick="updatePlugin('${dom}', {trusted: true})">信任扩展</button>` : ''}
+                ${p.raw_yaml ? `<button onclick="editPluginYaml('${dom}')">编辑 YAML</button>` : ''}
+                ${p.source === 'user' ? `<button class="danger" onclick="deletePlugin('${dom}')">卸载</button>` : ''}
+              </div>
+            </div>
+            <div style="font-size:13px;color:var(--muted);margin-bottom:8px;">${esc(p.description)}</div>
+            <div class="meta-row mono" style="margin-bottom:10px;">
+              <span>字段: ${esc(fieldList)}</span>
+              <span>· 视图: ${esc(p.view)}</span>
+              <span>· 触发词: ${(p.triggers || []).join(", ") || "-"}</span>
+            </div>
+            <div class="toggle-grid">
+              <label class="toggle-pill">
+                <span>启用插件</span>
+                <input type="checkbox" ${p.enabled ? 'checked' : ''} onchange="updatePlugin('${dom}', {enabled: this.checked})" />
+              </label>
+              <label class="toggle-pill">
+                <span>置顶到冷启动目录</span>
+                <input type="checkbox" ${p.pinned ? 'checked' : ''} onchange="updatePlugin('${dom}', {pinned: this.checked})" />
+              </label>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    async function updatePlugin(domain, patch) {
+      await api("/api/plugins/" + encodeURIComponent(domain), { method: "PUT", json: patch });
+      toast("已更新插件: " + domain);
+      await loadOverview();
+    }
+
+    async function deletePlugin(domain) {
+      if (!confirm("确认卸载插件 " + domain + "？（历史记录会完整保留在数据库中）")) return;
+      await api("/api/plugins/" + encodeURIComponent(domain), { method: "DELETE" });
+      toast("已卸载插件 " + domain + "（历史记录已保留）");
+      await loadOverview();
+    }
+
+    function renderAgents(agents, plugins) {
       const box = document.getElementById("agentsList");
       if (!agents || !agents.length) {
         box.innerHTML = `<div class="empty">暂未配置 Agent 策略，点上方快捷按钮（如 + antigravity / + kimi）立即添加并精细开关权限。</div>`;
         return;
       }
+      const activePlugins = (plugins || []).filter(p => p.enabled);
       box.innerHTML = agents.map(a => {
         const blocked = new Set(a.blocked_domains || []);
-        const allowMeeting = a.can_write_records && !blocked.has("meeting");
-        const allowBill = a.can_write_records && !blocked.has("bill");
         const aid = esc(a.agent_id);
+        const pluginToggles = activePlugins.map(p => {
+          const dom = esc(p.domain);
+          const allowed = a.can_write_records && !blocked.has(p.domain);
+          return `
+            <label class="toggle-pill">
+              <span>${esc(p.icon || '🧩')} 允许写入 ${esc(p.title)} (${dom})</span>
+              <input type="checkbox" ${allowed ? 'checked' : ''} onchange="toggleAgentDomain('${aid}', '${dom}', this.checked)" />
+            </label>
+          `;
+        }).join("");
         return `
           <div class="card">
             <div class="card-header">
@@ -815,17 +1061,10 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
                 <input type="checkbox" ${a.can_write_records ? 'checked' : ''} onchange="updateAgent('${aid}', {can_write_records: this.checked})" />
               </label>
               <label class="toggle-pill">
-                <span>允许添加会议 (meeting)</span>
-                <input type="checkbox" ${allowMeeting ? 'checked' : ''} onchange="toggleAgentDomain('${aid}', 'meeting', this.checked)" />
-              </label>
-              <label class="toggle-pill">
-                <span>允许添加账单 (bill)</span>
-                <input type="checkbox" ${allowBill ? 'checked' : ''} onchange="toggleAgentDomain('${aid}', 'bill', this.checked)" />
-              </label>
-              <label class="toggle-pill">
                 <span>管理提醒状态机</span>
                 <input type="checkbox" ${a.can_manage_intents ? 'checked' : ''} onchange="updateAgent('${aid}', {can_manage_intents: this.checked})" />
               </label>
+              ${pluginToggles}
             </div>
           </div>
         `;
@@ -904,6 +1143,17 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       document.getElementById("newAgentId").value = "";
       await quickAddAgent(aid);
     };
+    document.getElementById("btnSavePlugin").onclick = async () => {
+      const yaml = document.getElementById("pluginYamlInput").value.trim();
+      if (!yaml) { toast("请先输入或选择 plugin.yaml 模板"); return; }
+      try {
+        const res = await api("/api/plugins", { method: "POST", json: { yaml } });
+        toast("已安装/更新插件: " + res.domain + "（无需重启 Agent，即刻生效）");
+        await loadOverview();
+      } catch (e) {
+        toast("插件安装失败: " + e.message);
+      }
+    };
 
     document.getElementById("btnAddMem").onclick = async () => {
       const content = document.getElementById("addMemText").value.trim();
@@ -937,7 +1187,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         document.querySelectorAll(".tab").forEach(b => b.classList.remove("active"));
         btn.classList.add("active");
         const target = btn.dataset.tab;
-        ["memories", "agents", "core", "records", "intents", "pending", "ops"].forEach(name => {
+        ["memories", "plugins", "agents", "core", "records", "intents", "pending", "ops"].forEach(name => {
           document.getElementById("panel-" + name).classList.toggle("hidden", name !== target);
         });
       };

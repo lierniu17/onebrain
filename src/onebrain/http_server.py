@@ -16,6 +16,7 @@ from starlette.routing import Route
 from onebrain.brain import OneBrain, SecurityPolicyError
 from onebrain.dashboard import DASHBOARD_HTML
 from onebrain.mcp_server import MCPDispatcher
+from onebrain.plugins import PluginError, PluginTrustError
 from onebrain.security import is_loopback_host
 
 
@@ -201,6 +202,77 @@ def create_http_app(brain: OneBrain, auth_token: str | None) -> Starlette:
         )
         return JSONResponse(res)
 
+    async def api_plugins(request: Request) -> Response:
+        if not _verify_bearer(request, auth_token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        if request.method == "POST":
+            body: dict[str, Any] = await request.json()
+            yaml_text = str(body.get("yaml", ""))
+            if not yaml_text.strip():
+                return JSONResponse({"error": "Missing plugin.yaml content"}, status_code=400)
+            try:
+                return JSONResponse(brain.plugin_create(yaml_text))
+            except (PluginError, ValueError) as exc:
+                return JSONResponse({"error": str(exc)}, status_code=400)
+        qp = request.query_params
+        return JSONResponse(
+            brain.list_plugins(
+                query=qp.get("q", ""),
+                domain=qp.get("domain") or None,
+                include_disabled=qp.get("include_disabled", "1") in {"1", "true", "yes"},
+                include_schema=True,
+            )
+        )
+
+    async def api_plugin_detail(request: Request) -> Response:
+        if not _verify_bearer(request, auth_token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        domain = str(request.path_params["domain"])
+        try:
+            if request.method == "DELETE":
+                return JSONResponse(brain.plugin_delete(domain))
+            body: dict[str, Any] = await request.json()
+            if "yaml" in body and str(body["yaml"]).strip():
+                brain.plugin_create(str(body["yaml"]))
+            res = brain.plugin_set_state(
+                domain,
+                enabled=body.get("enabled"),
+                trusted=body.get("trusted"),
+                pinned=body.get("pinned"),
+            )
+            return JSONResponse(res)
+        except KeyError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=404)
+        except (PluginError, PluginTrustError, ValueError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+    async def api_records(request: Request) -> Response:
+        if not _verify_bearer(request, auth_token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        if request.method == "POST":
+            body: dict[str, Any] = await request.json()
+            try:
+                res = brain.record_add(
+                    domain=str(body.get("domain", "")),
+                    title=str(body.get("title", "")),
+                    payload=dict(body.get("payload") or {}),
+                    metrics=dict(body.get("metrics") or {}),
+                    tags=list(body.get("tags") or []),
+                    sensitivity=body.get("sensitivity"),
+                    dedup_key=body.get("dedup_key"),
+                )
+                return JSONResponse(res)
+            except (PluginError, PluginTrustError, SecurityPolicyError, ValueError) as exc:
+                return JSONResponse({"error": str(exc)}, status_code=400)
+        qp = request.query_params
+        return JSONResponse(
+            brain.record_query(
+                domain=qp.get("domain") or None,
+                max_sensitivity="confidential",
+                aggregate=qp.get("aggregate", "0") in {"1", "true", "yes"},
+            )
+        )
+
     return Starlette(
         routes=[
             Route("/", dashboard_ui, methods=["GET"]),
@@ -214,6 +286,9 @@ def create_http_app(brain: OneBrain, auth_token: str | None) -> Starlette:
             Route("/api/sessions/{session_id}/toggle", api_session_toggle, methods=["POST"]),
             Route("/api/agents", api_agents, methods=["GET", "POST"]),
             Route("/api/agents/{agent_id}", api_agent_detail, methods=["PUT", "DELETE"]),
+            Route("/api/plugins", api_plugins, methods=["GET", "POST"]),
+            Route("/api/plugins/{domain}", api_plugin_detail, methods=["PUT", "DELETE"]),
+            Route("/api/records", api_records, methods=["GET", "POST"]),
             Route("/api/consolidate", api_consolidate, methods=["POST"]),
         ]
     )

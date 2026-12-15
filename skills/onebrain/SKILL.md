@@ -22,7 +22,9 @@ log structured records (meetings, bills, health, habits), or manage reminders.
 - `memory_propose_edit`: Propose updates (`add` / `patch` / `remove`) to curated core Markdown (`patch`/`remove` stage into `pending_edits` when unattended).
 - `memory_forget`: Cascading delete across SQLite, FTS5, Markdown files, inbox items, and unreferenced attachments.
 - `intent_create` / `intent_match` / `intent_update_status`: Create and zero-LLM match time- and keyword-triggered standing reminders.
-- `record_add` / `record_query`: Log and run exact Scenario Pack SQL aggregations (built-in packs: `meeting`, `bill`; any custom domain works out of the box).
+- `record_add` / `record_query`: Log and run exact plugin SQL aggregations (built-in plugins: `meeting`, `bill`, `health`, `study_plan`; user zero-code `plugin.yaml` plugins load hot without restarting any client).
+- `plugin_list`: Discover installed plugins and their field schemas on demand (progressive disclosure — avoids MCP tool bloat).
+- `plugin_action`: Invoke bespoke actions from explicitly trusted Python plugins (`plugin.py`) through a single fixed MCP route.
 - `action_propose`: Stage external or destructive actions (such as `send_email` or `delete_data`) into the human approval queue.
 - `session_configure`: Configure per-session mode (`off` / `cli` / `full`), `max_sensitivity`, or mid-session `paused` state.
 

@@ -214,6 +214,32 @@ MCP_TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "plugin_list",
+        "description": "Discover installed OneBrain scenario plugins on demand (progressive disclosure). Pass query or domain to inspect field schemas, aggregations, and skill snippets without bloating context.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "domain": {"type": "string"},
+                "include_disabled": {"type": "boolean"},
+            },
+        },
+    },
+    {
+        "name": "plugin_action",
+        "description": "Invoke a custom action exposed by an enabled, trusted Python plugin without registering extra top-level MCP tools.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["domain", "action"],
+            "properties": {
+                "domain": {"type": "string"},
+                "action": {"type": "string"},
+                "args": {"type": "object"},
+                "session_id": {"type": "string"},
+            },
+        },
+    },
 ]
 
 
@@ -254,6 +280,10 @@ class MCPDispatcher:
             return self.brain.action_propose(**args)
         if name == "session_configure":
             return self.brain.session_configure(**args)
+        if name == "plugin_list":
+            return self.brain.list_plugins(**args, agent_id=eff_agent)
+        if name == "plugin_action":
+            return self.brain.plugin_run_action(**args, agent_id=eff_agent)
         raise KeyError(f"Unknown MCP tool: {name}")
 
     def handle_request(

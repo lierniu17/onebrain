@@ -14,6 +14,7 @@ from onebrain.brain import OneBrain, OneBrainError
 from onebrain.connectors import SUPPORTED_CLIENTS, connect_client
 from onebrain.http_server import run_http_server
 from onebrain.mcp_server import run_stdio_server
+from onebrain.plugins import PluginError
 
 
 def _resolve_home(cli_home: str | None) -> Path:
@@ -130,11 +131,33 @@ def _build_parser() -> argparse.ArgumentParser:
     p_forget.add_argument("--entry-id", default=None)
     p_forget.add_argument("--source-ref", default=None)
 
-    # pack
-    p_pack = sub.add_parser("pack", help="Inspect registered Scenario Packs.")
+    # pack (legacy alias)
+    p_pack = sub.add_parser("pack", help="Inspect registered Scenario Packs / Plugins.")
     pack_sub = p_pack.add_subparsers(dest="pack_action", required=True)
     pkl = pack_sub.add_parser("list")
     pkl.add_argument("--home", default=None, dest="sub_home")
+
+    # plugin
+    p_plug = sub.add_parser(
+        "plugin", help="Manage built-in and user plugins (YAML & trusted Python)."
+    )
+    plug_sub = p_plug.add_subparsers(dest="plugin_action", required=True)
+    pgl = plug_sub.add_parser("list")
+    pgl.add_argument("--home", default=None, dest="sub_home")
+    pgl.add_argument("--query", default="")
+    pgl.add_argument("--all", action="store_true", dest="include_disabled")
+
+    for act in ("enable", "disable", "pin", "unpin", "trust", "remove"):
+        pa_cmd = plug_sub.add_parser(act)
+        pa_cmd.add_argument("domain")
+        pa_cmd.add_argument("--home", default=None, dest="sub_home")
+
+    pgc = plug_sub.add_parser(
+        "create", help="Install a zero-code plugin.yaml from file or inline YAML."
+    )
+    pgc.add_argument("--file", default=None, help="Path to plugin.yaml file")
+    pgc.add_argument("--yaml", default=None, help="Inline YAML string")
+    pgc.add_argument("--home", default=None, dest="sub_home")
 
     # backup
     p_bak = sub.add_parser("backup", help="Create a consistent SQLite VACUUM INTO hot backup.")
@@ -250,6 +273,37 @@ def main(argv: list[str] | None = None) -> int:
         if cmd == "pack":
             _print_json(brain.list_packs())
             return 0
+        if cmd == "plugin":
+            act = args.plugin_action
+            if act == "list":
+                _print_json(
+                    brain.list_plugins(
+                        query=args.query,
+                        include_disabled=bool(args.include_disabled),
+                        include_schema=True,
+                    )
+                )
+            elif act == "enable":
+                _print_json(brain.plugin_set_state(args.domain, enabled=True))
+            elif act == "disable":
+                _print_json(brain.plugin_set_state(args.domain, enabled=False))
+            elif act == "pin":
+                _print_json(brain.plugin_set_state(args.domain, pinned=True))
+            elif act == "unpin":
+                _print_json(brain.plugin_set_state(args.domain, pinned=False))
+            elif act == "trust":
+                _print_json(brain.plugin_set_state(args.domain, trusted=True))
+            elif act == "remove":
+                _print_json(brain.plugin_delete(args.domain))
+            elif act == "create":
+                if args.file:
+                    yaml_text = Path(args.file).expanduser().read_text(encoding="utf-8")
+                elif args.yaml:
+                    yaml_text = args.yaml
+                else:
+                    raise ValueError("Provide --file <path/to/plugin.yaml> or --yaml '<content>'")
+                _print_json(brain.plugin_create(yaml_text))
+            return 0
         if cmd == "backup":
             _print_json(brain.backup(args.out))
             return 0
@@ -295,7 +349,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         parser.error(f"Unknown command: {cmd}")
         return 2
-    except (OneBrainError, ValueError, KeyError) as exc:
+    except (OneBrainError, PluginError, ValueError, KeyError) as exc:
         sys.stderr.write(f"onebrain error: {exc}\n")
         return 1
     finally:

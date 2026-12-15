@@ -18,7 +18,15 @@ from pathlib import Path
 from typing import Any
 
 from onebrain.adapters import ModelAdapter
-from onebrain.packs import get_pack, list_registered_packs
+from onebrain.plugins import (
+    PluginError,
+    PluginSpec,
+    PluginTrustError,
+    discover_plugins,
+    match_plugin_query,
+    parse_plugin_yaml,
+    validate_domain_name,
+)
 from onebrain.security import (
     PROMOTION_BLOCKED_ORIGINS,
     SENSITIVITY_ORDER,
@@ -198,6 +206,14 @@ CREATE TABLE IF NOT EXISTS agent_policies (
     max_sensitivity TEXT NOT NULL DEFAULT 'confidential' CHECK(max_sensitivity IN ('normal','private','confidential')),
     updated_at REAL NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS plugin_states (
+    domain TEXT PRIMARY KEY,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    trusted INTEGER NOT NULL DEFAULT 0,
+    pinned INTEGER NOT NULL DEFAULT 0,
+    updated_at REAL NOT NULL
+);
 """
 
 
@@ -262,6 +278,8 @@ class OneBrain:
         max_calls_per_hour: int = 60,
         max_calls_per_day: int = 300,
         max_tokens_per_day: int = 500_000,
+        plugin_context_max_items: int = 12,
+        plugin_context_char_limit: int = 600,
     ) -> None:
         self.home = Path(home)
         self.db_path = self.home / "brain.sqlite"
@@ -272,9 +290,11 @@ class OneBrain:
         self.max_calls_per_hour = max_calls_per_hour
         self.max_calls_per_day = max_calls_per_day
         self.max_tokens_per_day = max_tokens_per_day
+        self.plugin_context_max_items = plugin_context_max_items
+        self.plugin_context_char_limit = plugin_context_char_limit
         self._lock = threading.RLock()
         self._conn: sqlite3.Connection | None = None
-        self._frozen_snapshots: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self._frozen_snapshots: dict[tuple[str, str, str, str], dict[str, Any]] = {}
 
     def _get_conn(self) -> sqlite3.Connection:
         with self._lock:
@@ -305,6 +325,7 @@ class OneBrain:
             self.home.mkdir(parents=True, exist_ok=True)
             (self.home / "daily").mkdir(parents=True, exist_ok=True)
             (self.home / "attachments").mkdir(parents=True, exist_ok=True)
+            (self.home / "plugins").mkdir(parents=True, exist_ok=True)
 
             defaults = {
                 "PROFILE.md": DEFAULT_PROFILE_MD,
@@ -681,7 +702,8 @@ class OneBrain:
 
             eff_sens = self._effective_sensitivity(max_sensitivity, session_id, agent_id)
             eff_project = active_project or (state["active_project"] if state else None) or ""
-            cache_key = (session_id or "", eff_sens, eff_project)
+            norm_agent = (agent_id or "").strip().lower()
+            cache_key = (session_id or "", eff_sens, eff_project, norm_agent)
             if session_id and cache_key in self._frozen_snapshots:
                 return dict(self._frozen_snapshots[cache_key])
 
@@ -714,6 +736,10 @@ class OneBrain:
             ]
             if eff_project:
                 parts.append(f"## ACTIVE_PROJECT\n{eff_project}")
+
+            plugins_block = self._build_bootstrap_plugins_section(agent_id=agent_id)
+            if plugins_block:
+                parts.append(plugins_block)
 
             prompt = "\n\n".join(parts)
             result = {
@@ -1451,10 +1477,322 @@ class OneBrain:
                 raise KeyError(f"Intent not found: {intent_id}")
             return {"id": intent_id, "status": status}
 
-    # --- Universal Records & Scenario Packs ---------------------------------
+    # --- Extensible Plugin System & Universal Records -----------------------
+
+    def _get_plugin_states(self) -> dict[str, dict[str, bool]]:
+        conn = self._get_conn()
+        rows = conn.execute("SELECT domain, enabled, trusted, pinned FROM plugin_states").fetchall()
+        return {
+            str(r["domain"]): {
+                "enabled": bool(r["enabled"]),
+                "trusted": bool(r["trusted"]),
+                "pinned": bool(r["pinned"]),
+            }
+            for r in rows
+        }
+
+    def _load_plugins(self) -> tuple[dict[str, PluginSpec], dict[str, dict[str, bool]]]:
+        states = self._get_plugin_states()
+        trusted_domains = {dom for dom, st in states.items() if st["trusted"]}
+        specs = discover_plugins(self.home, trusted_domains=trusted_domains)
+        return specs, states
+
+    def _plugin_flags(
+        self, spec: PluginSpec, states: dict[str, dict[str, bool]]
+    ) -> tuple[bool, bool, bool]:
+        st = states.get(spec.domain)
+        enabled = True if st is None else st["enabled"]
+        default_trusted = spec.source == "builtin" or not spec.has_python_code
+        trusted = default_trusted if st is None else (default_trusted or st["trusted"])
+        pinned = False if st is None else st["pinned"]
+        return enabled, trusted, pinned
+
+    def _is_domain_visible_to_agent(self, domain: str, agent_id: str | None) -> bool:
+        if not agent_id or not agent_id.strip():
+            return True
+        pol = self._get_agent_policy(agent_id)
+        if pol is None:
+            return True
+        if not pol["enabled"] or not pol["can_write_records"]:
+            return False
+        norm = domain.strip().lower()
+        blocked: list[str] = list(pol["blocked_domains"])
+        allowed: list[str] = list(pol["allowed_domains"])
+        if norm in blocked:
+            return False
+        return not (allowed and norm not in allowed)
+
+    def _build_bootstrap_plugins_section(self, *, agent_id: str | None = None) -> str:
+        specs, states = self._load_plugins()
+        conn = self._get_conn()
+        counts_rows = conn.execute(
+            "SELECT domain, COUNT(*) AS cnt FROM records GROUP BY domain"
+        ).fetchall()
+        rec_counts = {str(r["domain"]): int(r["cnt"]) for r in counts_rows}
+
+        candidates: list[tuple[int, int, str, PluginSpec]] = []
+        for dom, spec in specs.items():
+            enabled, _, pinned = self._plugin_flags(spec, states)
+            if not enabled:
+                continue
+            if not self._is_domain_visible_to_agent(dom, agent_id):
+                continue
+            candidates.append((1 if pinned else 0, rec_counts.get(dom, 0), dom, spec))
+
+        if not candidates:
+            return ""
+
+        candidates.sort(key=lambda item: (-item[0], -item[1], item[2]))
+        header = "## ACTIVE_PLUGINS"
+        lines: list[str] = [header]
+        used_chars = len(header)
+        included = 0
+        max_items = max(1, self.plugin_context_max_items)
+        char_budget = max(120, self.plugin_context_char_limit)
+
+        for _, _, dom, spec in candidates:
+            if included >= max_items:
+                break
+            short_desc = spec.description.strip()
+            if len(short_desc) > 54:
+                short_desc = short_desc[:51].rstrip() + "..."
+            line = f"- {dom}: {short_desc}"
+            if included > 0 and (used_chars + len(line) + 1) > char_budget:
+                break
+            lines.append(line)
+            used_chars += len(line) + 1
+            included += 1
+
+        remaining = len(candidates) - included
+        if remaining > 0:
+            lines.append(
+                f"(+{remaining} more plugins; call plugin_list(query='<keyword>') to discover schemas on demand.)"
+            )
+        else:
+            lines.append("(Call plugin_list(domain='<name>') for field schemas before record_add.)")
+        return "\n".join(lines)
+
+    def list_plugins(
+        self,
+        *,
+        query: str = "",
+        domain: str | None = None,
+        include_disabled: bool = False,
+        include_schema: bool | None = None,
+        agent_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            self._get_conn()
+            if agent_id:
+                self._enforce_agent_permission(agent_id, "read")
+            specs, states = self._load_plugins()
+            matched: list[tuple[PluginSpec, bool, bool, bool]] = []
+            norm_dom = domain.strip().lower() if domain else None
+
+            for dom, spec in sorted(specs.items()):
+                enabled, trusted, pinned = self._plugin_flags(spec, states)
+                if not include_disabled and not enabled:
+                    continue
+                if (
+                    agent_id
+                    and not include_disabled
+                    and not self._is_domain_visible_to_agent(dom, agent_id)
+                ):
+                    continue
+                if norm_dom and dom != norm_dom:
+                    continue
+                if query.strip() and not match_plugin_query(spec, query):
+                    continue
+                matched.append((spec, enabled, trusted, pinned))
+
+            # Progressive disclosure: automatically expand full schema for targeted lookups (<= 3 hits or explicit domain)
+            expand_schema = (
+                include_schema
+                if include_schema is not None
+                else (norm_dom is not None or include_disabled or len(matched) <= 3)
+            )
+            return [
+                spec.to_public_dict(
+                    enabled=enabled,
+                    trusted=trusted,
+                    pinned=pinned,
+                    include_schema=expand_schema,
+                )
+                for spec, enabled, trusted, pinned in matched
+            ]
+
+    def plugin_set_state(
+        self,
+        domain: str,
+        *,
+        enabled: bool | None = None,
+        trusted: bool | None = None,
+        pinned: bool | None = None,
+    ) -> dict[str, Any]:
+        norm = validate_domain_name(domain)
+        with self._lock:
+            conn = self._get_conn()
+            specs, states = self._load_plugins()
+            if norm not in specs:
+                raise KeyError(f"Plugin not found: {norm}")
+            spec = specs[norm]
+            cur_en, cur_tr, cur_pin = self._plugin_flags(spec, states)
+            new_en = cur_en if enabled is None else bool(enabled)
+            new_tr = cur_tr if trusted is None else bool(trusted)
+            new_pin = cur_pin if pinned is None else bool(pinned)
+            now = time.time()
+            conn.execute(
+                """
+                INSERT INTO plugin_states (domain, enabled, trusted, pinned, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(domain) DO UPDATE SET
+                    enabled = excluded.enabled,
+                    trusted = excluded.trusted,
+                    pinned = excluded.pinned,
+                    updated_at = excluded.updated_at
+                """,
+                (norm, int(new_en), int(new_tr), int(new_pin), now),
+            )
+            conn.commit()
+            self._frozen_snapshots.clear()
+            self._audit(
+                "owner",
+                "plugin_set_state",
+                norm,
+                {"enabled": new_en, "trusted": new_tr, "pinned": new_pin},
+            )
+            reloaded_specs, reloaded_states = self._load_plugins()
+            updated_spec = reloaded_specs[norm]
+            en, tr, pin = self._plugin_flags(updated_spec, reloaded_states)
+            return updated_spec.to_public_dict(
+                enabled=en, trusted=tr, pinned=pin, include_schema=True
+            )
+
+    def plugin_create(self, yaml_text: str) -> dict[str, Any]:
+        spec = parse_plugin_yaml(yaml_text, source="user")
+        with self._lock:
+            self._get_conn()
+            plugin_dir = self.home / "plugins" / spec.domain
+            plugin_dir.mkdir(parents=True, exist_ok=True)
+            yaml_path = plugin_dir / "plugin.yaml"
+            _atomic_write_text(yaml_path, yaml_text.rstrip() + "\n")
+            self._frozen_snapshots.clear()
+            self._audit(
+                "owner",
+                "plugin_create",
+                spec.domain,
+                {
+                    "title": spec.title,
+                    "category": spec.category,
+                    "memory_bridge": spec.memory_bridge,
+                },
+            )
+            specs, states = self._load_plugins()
+            loaded = specs[spec.domain]
+            en, tr, pin = self._plugin_flags(loaded, states)
+            return loaded.to_public_dict(enabled=en, trusted=tr, pinned=pin, include_schema=True)
+
+    def plugin_delete(self, domain: str) -> dict[str, Any]:
+        norm = validate_domain_name(domain)
+        with self._lock:
+            conn = self._get_conn()
+            plugin_dir = self.home / "plugins" / norm
+            if not plugin_dir.is_dir():
+                raise PluginError(
+                    f"Plugin '{norm}' is a built-in plugin or not installed in user plugins dir; disable it instead of deleting."
+                )
+            shutil.rmtree(plugin_dir)
+            conn.execute("DELETE FROM plugin_states WHERE domain = ?", (norm,))
+            conn.commit()
+            self._frozen_snapshots.clear()
+            self._audit("owner", "plugin_delete", norm, {"records_preserved": True})
+            return {"domain": norm, "deleted": True, "records_preserved": True}
+
+    def plugin_run_action(
+        self,
+        *,
+        domain: str,
+        action: str,
+        args: dict[str, Any] | None = None,
+        session_id: str | None = None,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        norm_domain = validate_domain_name(domain)
+        act_name = action.strip()
+        if not act_name:
+            raise ValueError("action cannot be empty")
+        with self._lock:
+            self._get_conn()
+            self._enforce_agent_permission(agent_id, "write_record", domain=norm_domain)
+            if self._is_session_muted(session_id):
+                return {"skipped": True, "reason": "session_muted"}
+            specs, states = self._load_plugins()
+            spec = specs.get(norm_domain)
+            if spec is None:
+                raise KeyError(f"Plugin not found: {norm_domain}")
+            enabled, trusted, _ = self._plugin_flags(spec, states)
+            if not enabled:
+                raise SecurityPolicyError(f"Plugin '{norm_domain}' is disabled.")
+            if spec.has_python_code and spec.source == "user" and not trusted:
+                raise PluginTrustError(
+                    f"User Python plugin '{norm_domain}' is not trusted yet. Run 'onebrain plugin trust {norm_domain}' first."
+                )
+            fn = spec.action_fns.get(act_name)
+            if fn is None:
+                raise KeyError(
+                    f"Action '{act_name}' not found on plugin '{norm_domain}'. Available: {sorted(spec.action_fns.keys())}"
+                )
+            out = fn(dict(args or {}), self)
+            self._audit(
+                agent_id or "owner",
+                "plugin_action",
+                f"{norm_domain}.{act_name}",
+                {"args_keys": sorted((args or {}).keys())},
+            )
+            return {"domain": norm_domain, "action": act_name, "result": out}
 
     def list_packs(self) -> list[dict[str, Any]]:
-        return list_registered_packs()
+        return self.list_plugins(include_disabled=False, include_schema=True)
+
+    def _index_record_summary(
+        self,
+        *,
+        rec_id: str,
+        domain: str,
+        summary_text: str,
+        tags: list[str],
+        sensitivity: str,
+        origin: str,
+    ) -> str:
+        conn = self._get_conn()
+        clean = scrub_secrets(summary_text.strip())
+        merged_tags = sorted({domain, *tags})
+        now = time.time()
+        entry_id = f"mem_{uuid.uuid4().hex[:12]}"
+        conn.execute(
+            """
+            INSERT INTO memory_entries (
+                id, content, tags_json, sensitivity, origin, source_ref, project_key,
+                importance, valid_until, recall_count, created_at, updated_at, archived_at
+            ) VALUES (?, ?, ?, ?, ?, ?, NULL, 5, NULL, 0, ?, ?, NULL)
+            """,
+            (
+                entry_id,
+                clean,
+                json.dumps(merged_tags, ensure_ascii=False),
+                sensitivity,
+                origin,
+                f"record:{rec_id}",
+                now,
+                now,
+            ),
+        )
+        conn.execute(
+            "INSERT INTO fts_index (entry_id, content, tags_text) VALUES (?, ?, ?)",
+            (entry_id, clean, " ".join(merged_tags)),
+        )
+        conn.commit()
+        return entry_id
 
     def record_add(
         self,
@@ -1464,7 +1802,7 @@ class OneBrain:
         payload: dict[str, Any] | None = None,
         metrics: dict[str, Any] | None = None,
         tags: list[str] | None = None,
-        sensitivity: str = "normal",
+        sensitivity: str | None = None,
         origin: str = "owner",
         ts: float | None = None,
         dedup_key: str | None = None,
@@ -1478,15 +1816,33 @@ class OneBrain:
                 return {"skipped": True, "reason": "session_muted"}
 
             norm_domain = domain.strip().lower()
-            norm_sens = normalize_sensitivity(sensitivity)
+            specs, states = self._load_plugins()
+            spec = specs.get(norm_domain)
+            if spec is not None:
+                enabled, trusted, _ = self._plugin_flags(spec, states)
+                if not enabled:
+                    raise SecurityPolicyError(
+                        f"Plugin '{norm_domain}' is disabled. Enable it before adding new records."
+                    )
+                if spec.has_python_code and spec.source == "user" and not trusted:
+                    raise PluginTrustError(
+                        f"User Python plugin '{norm_domain}' is not trusted yet. "
+                        f"Run 'onebrain plugin trust {norm_domain}' or approve it in Dashboard."
+                    )
+
+            eff_sens_in = (
+                sensitivity
+                if sensitivity is not None
+                else (spec.default_sensitivity if spec is not None else "normal")
+            )
+            norm_sens = normalize_sensitivity(eff_sens_in)
             norm_origin = normalize_origin(origin)
             norm_tags = sorted({str(t).strip() for t in (tags or []) if str(t).strip()})
             raw_payload = dict(payload or {})
             raw_metrics = dict(metrics or {})
 
-            pack = get_pack(norm_domain)
-            if pack is not None:
-                raw_payload, raw_metrics = pack.validate(raw_payload, raw_metrics)
+            if spec is not None:
+                raw_payload, raw_metrics = spec.validate_record(raw_payload, raw_metrics)
 
             if dedup_key is not None:
                 existing = conn.execute(
@@ -1529,7 +1885,20 @@ class OneBrain:
                 ),
             )
             conn.commit()
-            return {
+
+            indexed_mem_id: str | None = None
+            if spec is not None and spec.memory_bridge == "index_summary":
+                summary_text = spec.format_memory_summary(title.strip(), raw_payload, raw_metrics)
+                indexed_mem_id = self._index_record_summary(
+                    rec_id=rec_id,
+                    domain=norm_domain,
+                    summary_text=summary_text,
+                    tags=norm_tags,
+                    sensitivity=norm_sens,
+                    origin=norm_origin,
+                )
+
+            out: dict[str, Any] = {
                 "id": rec_id,
                 "domain": norm_domain,
                 "ts": rec_ts,
@@ -1540,6 +1909,9 @@ class OneBrain:
                 "metrics": raw_metrics,
                 "deduplicated": False,
             }
+            if indexed_mem_id is not None:
+                out["indexed_memory_id"] = indexed_mem_id
+            return out
 
     def record_query(
         self,
@@ -1602,9 +1974,11 @@ class OneBrain:
 
             agg: dict[str, Any] = {}
             if aggregate and domain:
-                pack = get_pack(domain.strip().lower())
-                if pack is not None:
-                    agg = pack.aggregate(items)
+                norm_dom = domain.strip().lower()
+                specs, _ = self._load_plugins()
+                spec = specs.get(norm_dom)
+                if spec is not None:
+                    agg = spec.aggregate_records(items)
                 else:
                     agg = {"count": len(items)}
             return {"records": items, "aggregation": agg}
@@ -2145,7 +2519,7 @@ class OneBrain:
                 if src.is_file():
                     shutil.copy2(src, dest / fname)
 
-            for dname in ("daily", "attachments"):
+            for dname in ("daily", "attachments", "plugins"):
                 src_d = self.home / dname
                 if src_d.is_dir():
                     shutil.copytree(src_d, dest / dname, dirs_exist_ok=True)
@@ -2354,6 +2728,7 @@ class OneBrain:
             audit_logs = self.get_audit_logs(limit=40)
             att_count = int(conn.execute("SELECT COUNT(*) FROM attachments_meta").fetchone()[0])
             agent_policies = self.agent_policy_list()
+            plugins = self.list_plugins(include_disabled=True, include_schema=True)
 
             return {
                 "home": str(self.home),
@@ -2371,6 +2746,8 @@ class OneBrain:
                     "inbox_total": len(inbox_items),
                     "attachments": att_count,
                     "agents_count": len(agent_policies),
+                    "plugins_enabled": sum(1 for p in plugins if p["enabled"]),
+                    "plugins_total": len(plugins),
                 },
                 "core_files": core_files,
                 "tags": dict(sorted(tag_counts.items(), key=lambda kv: (-kv[1], kv[0]))),
@@ -2378,6 +2755,7 @@ class OneBrain:
                 "intents": intents,
                 "records": all_records,
                 "pack_aggregations": pack_aggregations,
+                "plugins": plugins,
                 "pending": pending,
                 "inbox": inbox_items,
                 "sessions": sessions,
