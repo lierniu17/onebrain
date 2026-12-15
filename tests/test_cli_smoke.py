@@ -105,3 +105,17 @@ def test_full_cli_lifecycle_in_clean_temp_dir(tmp_path: Path) -> None:
     fg = json.loads(_run_cli(home, "forget", "--entry-id", mem["id"]).stdout)
     assert mem["id"] in fg["deleted_entries"]
     assert json.loads(_run_cli(home, "search", "猫砂").stdout) == []
+
+    # Antigravity & universal generic connectors
+    agy_dir = tmp_path / "agy_cfg"
+    _run_cli(home, "connect", "antigravity", "--target-dir", str(agy_dir))
+    agy_mcp = json.loads((agy_dir / "mcp_config.json").read_text(encoding="utf-8"))
+    assert "onebrain" in agy_mcp["mcpServers"]
+    assert (agy_dir / "skills" / "onebrain" / "SKILL.md").is_file()
+
+    gen_dir = tmp_path / "generic_bundle"
+    _run_cli(home, "connect", "generic", "--target-dir", str(gen_dir))
+    gen_mcp = json.loads((gen_dir / "mcp.json").read_text(encoding="utf-8"))
+    assert "onebrain" in gen_mcp["mcpServers"]
+    assert (gen_dir / "skills" / "onebrain" / "SKILL.md").is_file()
+    assert (gen_dir / "AGENTS.md").is_file()

@@ -9,7 +9,7 @@ from typing import Any
 
 import yaml
 
-SUPPORTED_CLIENTS = ("dsh", "claude", "codex", "cursor", "kimi")
+SUPPORTED_CLIENTS = ("antigravity", "agy", "dsh", "claude", "codex", "cursor", "kimi", "generic")
 
 ONEBRAIN_SKILL_MD = """---
 name: onebrain
@@ -260,5 +260,40 @@ def connect_client(
         if not skill_file.exists():
             skill_file.write_text(ONEBRAIN_SKILL_MD, encoding="utf-8")
         written.extend([str(mcp_json), str(skill_file)])
+
+    elif c in {"antigravity", "agy"}:
+        mcp_cfg = target_dir / "mcp_config.json"
+        server_entry: dict[str, Any] = {"url": remote_url} if remote_url else _mcp_stdio_entry(home)
+        _merge_json_file(mcp_cfg, {"mcpServers": {"onebrain": server_entry}})
+        skill_file = target_dir / "skills" / "onebrain" / "SKILL.md"
+        skill_file.parent.mkdir(parents=True, exist_ok=True)
+        if not skill_file.exists():
+            skill_file.write_text(ONEBRAIN_SKILL_MD, encoding="utf-8")
+        written.extend([str(mcp_cfg), str(skill_file)])
+
+    elif c == "generic":
+        mcp_json = target_dir / "mcp.json"
+        _merge_json_file(
+            mcp_json,
+            {
+                "mcpServers": {
+                    "onebrain": (
+                        {
+                            "url": remote_url,
+                            "headers": {"Authorization": "Bearer ${ONEBRAIN_AUTH_TOKEN}"},
+                        }
+                        if remote_url
+                        else _mcp_stdio_entry(home)
+                    )
+                }
+            },
+        )
+        skill_file = target_dir / "skills" / "onebrain" / "SKILL.md"
+        skill_file.parent.mkdir(parents=True, exist_ok=True)
+        if not skill_file.exists():
+            skill_file.write_text(ONEBRAIN_SKILL_MD, encoding="utf-8")
+        agents_md = target_dir / "AGENTS.md"
+        _merge_marked_markdown(agents_md, "# Agents Instructions")
+        written.extend([str(mcp_json), str(skill_file), str(agents_md)])
 
     return {"client": c, "written": written}

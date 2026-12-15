@@ -50,7 +50,7 @@ uv run onebrain serve --home ~/.onebrain --host 127.0.0.1 --port 8765
 | `onebrain mcp [--home DIR]` | Start local `stdio` JSON-RPC 2.0 MCP Server |
 | `onebrain serve [--host H] [--port P] [--token T]` | Start Streamable HTTP Remote MCP (`/mcp`) + Universal Inbox (`/inbox`) + `/health` |
 | `onebrain bootstrap [--session-id ID] [--max-sensitivity LVL]` | Output frozen bootstrap snapshot for host hooks |
-| `onebrain connect <dsh\|claude\|codex\|cursor\|kimi> [--target-dir DIR] [--remote-url URL]` | Generate/merge idempotent connector config & hooks |
+| `onebrain connect <antigravity\|agy\|dsh\|claude\|codex\|cursor\|kimi\|generic> [--target-dir DIR] [--remote-url URL]` | Generate/merge idempotent connector config & `SKILL.md` for any MCP/Skill host |
 | `onebrain session <id> --mode <off\|cli\|full> [--max-sensitivity LVL]` | Configure per-session mode and privacy cap |
 | `onebrain pause <id>` / `onebrain resume <id>` | Mute or resume recording & intent firing mid-session |
 | `onebrain consolidate` | Run nightly consolidation sweep (stages `patch`/`remove` to `pending_edits`) |
@@ -65,11 +65,13 @@ uv run onebrain serve --home ~/.onebrain --host 127.0.0.1 --port 8765
 
 ## Connecting AI Agents (`onebrain connect`)
 
+- **Antigravity (`agy`)**: `onebrain connect antigravity --home ~/.onebrain --target-dir ~/.gemini/config` (merges `mcp_config.json` + installs `skills/onebrain/SKILL.md` for progressive disclosure)
 - **Claude Code**: `onebrain connect claude --target-dir .` (merges `.claude/settings.json` + `CLAUDE.md`)
 - **Codex CLI**: `onebrain connect codex --target-dir .` (merges `config.toml` + `AGENTS.md`)
 - **Cursor**: `onebrain connect cursor --target-dir .` (merges `.cursor/mcp.json` + `.cursor/rules/onebrain.mdc`)
 - **DSH (DeepSeek Harness)**: `onebrain connect dsh --target-dir .` (merges `cordis.patch.yml` — *version assumption: `deepseek-harness >= 0.3.0`, experimental host plugin schema*)
 - **Kimi App / Kimi Work**: `onebrain connect kimi --remote-url https://your-host/mcp --target-dir .` (generates `mcp.json` + open `SKILL.md` from [skills/onebrain/SKILL.md](skills/onebrain/SKILL.md))
+- **Any Other MCP/Skill Client** *(OpenClaw, CoPaw, WorkBuddy, Windsurf, Cline, Zed, Cherry Studio, etc.)*: `onebrain connect generic --target-dir ./onebrain-bundle` (outputs standard `mcp.json` + `skills/onebrain/SKILL.md` + `AGENTS.md`)
 
 ---
 

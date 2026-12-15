@@ -274,6 +274,10 @@ class MCPDispatcher:
                 return {"jsonrpc": "2.0", "id": req_id, "result": {}}
             if method == "tools/list":
                 return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": MCP_TOOLS}}
+            if method == "resources/list":
+                return {"jsonrpc": "2.0", "id": req_id, "result": {"resources": []}}
+            if method == "prompts/list":
+                return {"jsonrpc": "2.0", "id": req_id, "result": {"prompts": []}}
             if method == "tools/call":
                 tool_name = str(params.get("name", ""))
                 tool_args = dict(params.get("arguments") or {})
