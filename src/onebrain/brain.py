@@ -185,6 +185,19 @@ CREATE TABLE IF NOT EXISTS attachments_meta (
     size_bytes INTEGER NOT NULL,
     created_at REAL NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS agent_policies (
+    agent_id TEXT PRIMARY KEY,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    can_read INTEGER NOT NULL DEFAULT 1,
+    can_write_memory INTEGER NOT NULL DEFAULT 1,
+    can_write_records INTEGER NOT NULL DEFAULT 1,
+    can_manage_intents INTEGER NOT NULL DEFAULT 1,
+    allowed_domains_json TEXT NOT NULL DEFAULT '[]',
+    blocked_domains_json TEXT NOT NULL DEFAULT '[]',
+    max_sensitivity TEXT NOT NULL DEFAULT 'confidential' CHECK(max_sensitivity IN ('normal','private','confidential')),
+    updated_at REAL NOT NULL
+);
 """
 
 
@@ -367,14 +380,268 @@ class OneBrain:
             return False
         return state["mode"] == "off" or bool(state["paused"])
 
-    def _effective_sensitivity(self, caller_max: str, session_id: str | None) -> str:
+    def _effective_sensitivity(
+        self, caller_max: str, session_id: str | None, agent_id: str | None = None
+    ) -> str:
         eff = normalize_sensitivity(caller_max)
         state = self._get_session_state(session_id)
         if state is not None:
             sess_max = normalize_sensitivity(state["max_sensitivity"])
             if SENSITIVITY_ORDER[sess_max] < SENSITIVITY_ORDER[eff]:
                 eff = sess_max
+        if agent_id:
+            pol = self._get_agent_policy(agent_id)
+            if pol is not None:
+                ag_max = normalize_sensitivity(str(pol["max_sensitivity"]))
+                if SENSITIVITY_ORDER[ag_max] < SENSITIVITY_ORDER[eff]:
+                    eff = ag_max
         return eff
+
+    def _get_agent_policy(self, agent_id: str | None) -> dict[str, Any] | None:
+        if not agent_id or not agent_id.strip():
+            return None
+        aid = agent_id.strip().lower()
+        conn = self._get_conn()
+        row = conn.execute("SELECT * FROM agent_policies WHERE agent_id = ?", (aid,)).fetchone()
+        if row is None:
+            return None
+        return {
+            "agent_id": str(row["agent_id"]),
+            "enabled": bool(row["enabled"]),
+            "can_read": bool(row["can_read"]),
+            "can_write_memory": bool(row["can_write_memory"]),
+            "can_write_records": bool(row["can_write_records"]),
+            "can_manage_intents": bool(row["can_manage_intents"]),
+            "allowed_domains": json.loads(row["allowed_domains_json"]),
+            "blocked_domains": json.loads(row["blocked_domains_json"]),
+            "max_sensitivity": str(row["max_sensitivity"]),
+            "updated_at": float(row["updated_at"]),
+        }
+
+    def ensure_agent_registered(self, agent_id: str) -> dict[str, Any]:
+        """Auto-register an unknown calling agent with default full permissions so it appears in Dashboard."""
+        aid = agent_id.strip().lower()
+        if not aid:
+            raise ValueError("agent_id cannot be empty")
+        with self._lock:
+            existing = self._get_agent_policy(aid)
+            if existing is not None:
+                return existing
+            return self.agent_policy_set(aid)
+
+    def agent_policy_set(
+        self,
+        agent_id: str,
+        *,
+        enabled: bool | None = None,
+        can_read: bool | None = None,
+        can_write_memory: bool | None = None,
+        can_write_records: bool | None = None,
+        can_manage_intents: bool | None = None,
+        allowed_domains: list[str] | None = None,
+        blocked_domains: list[str] | None = None,
+        max_sensitivity: str | None = None,
+    ) -> dict[str, Any]:
+        aid = agent_id.strip().lower()
+        if not aid:
+            raise ValueError("agent_id cannot be empty")
+        with self._lock:
+            conn = self._get_conn()
+            cur = self._get_agent_policy(aid) or {
+                "agent_id": aid,
+                "enabled": True,
+                "can_read": True,
+                "can_write_memory": True,
+                "can_write_records": True,
+                "can_manage_intents": True,
+                "allowed_domains": [],
+                "blocked_domains": [],
+                "max_sensitivity": "confidential",
+            }
+            new_enabled = cur["enabled"] if enabled is None else bool(enabled)
+            new_read = cur["can_read"] if can_read is None else bool(can_read)
+            new_wmem = (
+                cur["can_write_memory"] if can_write_memory is None else bool(can_write_memory)
+            )
+            new_wrec = (
+                cur["can_write_records"] if can_write_records is None else bool(can_write_records)
+            )
+            new_int = (
+                cur["can_manage_intents"]
+                if can_manage_intents is None
+                else bool(can_manage_intents)
+            )
+            new_allow = (
+                cur["allowed_domains"]
+                if allowed_domains is None
+                else sorted({d.strip().lower() for d in allowed_domains if d.strip()})
+            )
+            new_block = (
+                cur["blocked_domains"]
+                if blocked_domains is None
+                else sorted({d.strip().lower() for d in blocked_domains if d.strip()})
+            )
+            new_sens = (
+                cur["max_sensitivity"]
+                if max_sensitivity is None
+                else normalize_sensitivity(max_sensitivity)
+            )
+            now = time.time()
+            conn.execute(
+                """
+                INSERT INTO agent_policies (
+                    agent_id, enabled, can_read, can_write_memory, can_write_records,
+                    can_manage_intents, allowed_domains_json, blocked_domains_json,
+                    max_sensitivity, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(agent_id) DO UPDATE SET
+                    enabled = excluded.enabled,
+                    can_read = excluded.can_read,
+                    can_write_memory = excluded.can_write_memory,
+                    can_write_records = excluded.can_write_records,
+                    can_manage_intents = excluded.can_manage_intents,
+                    allowed_domains_json = excluded.allowed_domains_json,
+                    blocked_domains_json = excluded.blocked_domains_json,
+                    max_sensitivity = excluded.max_sensitivity,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    aid,
+                    int(new_enabled),
+                    int(new_read),
+                    int(new_wmem),
+                    int(new_wrec),
+                    int(new_int),
+                    json.dumps(new_allow, ensure_ascii=False),
+                    json.dumps(new_block, ensure_ascii=False),
+                    new_sens,
+                    now,
+                ),
+            )
+            conn.commit()
+            self._frozen_snapshots.clear()
+            self._audit(
+                "owner",
+                "agent_policy_set",
+                aid,
+                {
+                    "enabled": new_enabled,
+                    "can_read": new_read,
+                    "can_write_memory": new_wmem,
+                    "can_write_records": new_wrec,
+                    "can_manage_intents": new_int,
+                    "blocked_domains": new_block,
+                    "max_sensitivity": new_sens,
+                },
+            )
+            return {
+                "agent_id": aid,
+                "enabled": new_enabled,
+                "can_read": new_read,
+                "can_write_memory": new_wmem,
+                "can_write_records": new_wrec,
+                "can_manage_intents": new_int,
+                "allowed_domains": new_allow,
+                "blocked_domains": new_block,
+                "max_sensitivity": new_sens,
+                "updated_at": now,
+            }
+
+    def agent_policy_list(self) -> list[dict[str, Any]]:
+        with self._lock:
+            conn = self._get_conn()
+            rows = conn.execute("SELECT * FROM agent_policies ORDER BY agent_id ASC").fetchall()
+            return [
+                {
+                    "agent_id": str(r["agent_id"]),
+                    "enabled": bool(r["enabled"]),
+                    "can_read": bool(r["can_read"]),
+                    "can_write_memory": bool(r["can_write_memory"]),
+                    "can_write_records": bool(r["can_write_records"]),
+                    "can_manage_intents": bool(r["can_manage_intents"]),
+                    "allowed_domains": json.loads(r["allowed_domains_json"]),
+                    "blocked_domains": json.loads(r["blocked_domains_json"]),
+                    "max_sensitivity": str(r["max_sensitivity"]),
+                    "updated_at": float(r["updated_at"]),
+                }
+                for r in rows
+            ]
+
+    def agent_policy_delete(self, agent_id: str) -> dict[str, Any]:
+        aid = agent_id.strip().lower()
+        with self._lock:
+            conn = self._get_conn()
+            cur = conn.execute("DELETE FROM agent_policies WHERE agent_id = ?", (aid,))
+            conn.commit()
+            self._audit("owner", "agent_policy_delete", aid, {"deleted": cur.rowcount > 0})
+            return {"agent_id": aid, "deleted": cur.rowcount > 0}
+
+    def _enforce_agent_permission(
+        self, agent_id: str | None, capability: str, *, domain: str | None = None
+    ) -> None:
+        if not agent_id or not agent_id.strip():
+            return
+        aid = agent_id.strip().lower()
+        pol = self.ensure_agent_registered(aid)
+        if not pol["enabled"]:
+            self._audit(
+                aid, capability, domain or aid, {"reason": "agent_disabled"}, status="policy_denied"
+            )
+            raise SecurityPolicyError(f"Agent '{aid}' is disabled by OneBrain policy.")
+        if capability == "read" and not pol["can_read"]:
+            self._audit(
+                aid, capability, domain or aid, {"reason": "read_denied"}, status="policy_denied"
+            )
+            raise SecurityPolicyError(f"Agent '{aid}' is not allowed to read OneBrain.")
+        if capability == "write_memory" and not pol["can_write_memory"]:
+            self._audit(
+                aid,
+                capability,
+                domain or aid,
+                {"reason": "write_memory_denied"},
+                status="policy_denied",
+            )
+            raise SecurityPolicyError(f"Agent '{aid}' is not allowed to add or edit memories.")
+        if capability == "manage_intents" and not pol["can_manage_intents"]:
+            self._audit(
+                aid,
+                capability,
+                domain or aid,
+                {"reason": "manage_intents_denied"},
+                status="policy_denied",
+            )
+            raise SecurityPolicyError(f"Agent '{aid}' is not allowed to manage standing intents.")
+        if capability == "write_record":
+            norm_dom = (domain or "").strip().lower()
+            allowed_doms: list[str] = list(pol["allowed_domains"])
+            blocked_doms: list[str] = list(pol["blocked_domains"])
+            if not pol["can_write_records"]:
+                self._audit(
+                    aid,
+                    capability,
+                    norm_dom,
+                    {"reason": "write_records_denied"},
+                    status="policy_denied",
+                )
+                raise SecurityPolicyError(f"Agent '{aid}' is not allowed to add scenario records.")
+            if norm_dom and norm_dom in blocked_doms:
+                self._audit(
+                    aid, capability, norm_dom, {"reason": "domain_blocked"}, status="policy_denied"
+                )
+                raise SecurityPolicyError(
+                    f"Agent '{aid}' is blocked from adding records in domain '{norm_dom}'."
+                )
+            if norm_dom and allowed_doms and norm_dom not in allowed_doms:
+                self._audit(
+                    aid,
+                    capability,
+                    norm_dom,
+                    {"reason": "domain_not_allowed"},
+                    status="policy_denied",
+                )
+                raise SecurityPolicyError(
+                    f"Agent '{aid}' is only allowed to add records in domains {allowed_doms}, not '{norm_dom}'."
+                )
 
     def _char_limit_for(self, target: str) -> int:
         if target == "PROFILE.md":
@@ -397,9 +664,11 @@ class OneBrain:
         session_id: str | None = None,
         max_sensitivity: str = "confidential",
         active_project: str | None = None,
+        agent_id: str | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             self._get_conn()
+            self._enforce_agent_permission(agent_id, "read")
             state = self._get_session_state(session_id)
             if state is not None and (state["mode"] == "off" or state["paused"]):
                 return {
@@ -410,7 +679,7 @@ class OneBrain:
                     "prompt": "",
                 }
 
-            eff_sens = self._effective_sensitivity(max_sensitivity, session_id)
+            eff_sens = self._effective_sensitivity(max_sensitivity, session_id, agent_id)
             eff_project = active_project or (state["active_project"] if state else None) or ""
             cache_key = (session_id or "", eff_sens, eff_project)
             if session_id and cache_key in self._frozen_snapshots:
@@ -476,9 +745,11 @@ class OneBrain:
         source_ref: str | None = None,
         project_key: str | None = None,
         session_id: str | None = None,
+        agent_id: str | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             conn = self._get_conn()
+            self._enforce_agent_permission(agent_id, "write_memory")
             if self._is_session_muted(session_id):
                 return {"skipped": True, "reason": "session_muted"}
 
@@ -553,13 +824,15 @@ class OneBrain:
         limit: int = 20,
         now: float | None = None,
         session_id: str | None = None,
+        agent_id: str | None = None,
     ) -> list[dict[str, Any]]:
         with self._lock:
             conn = self._get_conn()
+            self._enforce_agent_permission(agent_id, "read")
             if self._is_session_muted(session_id):
                 return []
 
-            eff_sens = self._effective_sensitivity(max_sensitivity, session_id)
+            eff_sens = self._effective_sensitivity(max_sensitivity, session_id, agent_id)
             now_ts = time.time() if now is None else float(now)
             q = query.strip()
             if not q:
@@ -757,9 +1030,11 @@ class OneBrain:
         origin: str = "agent",
         unattended: bool = True,
         expected_hash: str | None = None,
+        agent_id: str | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             conn = self._get_conn()
+            self._enforce_agent_permission(agent_id, "write_memory")
             norm_origin = normalize_origin(origin)
             if norm_origin in PROMOTION_BLOCKED_ORIGINS:
                 self._audit(
@@ -1013,6 +1288,7 @@ class OneBrain:
         max_fires: int = 3,
         expires_at: float | None = None,
         status: str = "armed",
+        agent_id: str | None = None,
     ) -> dict[str, Any]:
         if trigger_type not in {"time", "event", "hybrid"}:
             raise ValueError(f"Invalid trigger_type: {trigger_type}")
@@ -1025,6 +1301,7 @@ class OneBrain:
         intent_id = f"int_{uuid.uuid4().hex[:12]}"
 
         with self._lock:
+            self._enforce_agent_permission(agent_id, "manage_intents")
             conn = self._get_conn()
             conn.execute(
                 """
@@ -1075,13 +1352,15 @@ class OneBrain:
         now: float | None = None,
         max_sensitivity: str = "confidential",
         session_id: str | None = None,
+        agent_id: str | None = None,
     ) -> list[dict[str, Any]]:
         with self._lock:
             conn = self._get_conn()
+            self._enforce_agent_permission(agent_id, "read")
             if self._is_session_muted(session_id):
                 return []
 
-            eff_sens = self._effective_sensitivity(max_sensitivity, session_id)
+            eff_sens = self._effective_sensitivity(max_sensitivity, session_id, agent_id)
             now_ts = time.time() if now is None else float(now)
 
             # Expire past-due intents structurally
@@ -1190,9 +1469,11 @@ class OneBrain:
         ts: float | None = None,
         dedup_key: str | None = None,
         session_id: str | None = None,
+        agent_id: str | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             conn = self._get_conn()
+            self._enforce_agent_permission(agent_id, "write_record", domain=domain)
             if self._is_session_muted(session_id):
                 return {"skipped": True, "reason": "session_muted"}
 
@@ -1270,13 +1551,15 @@ class OneBrain:
         before_ts: float | None = None,
         aggregate: bool = False,
         session_id: str | None = None,
+        agent_id: str | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             conn = self._get_conn()
+            self._enforce_agent_permission(agent_id, "read")
             if self._is_session_muted(session_id):
                 return {"records": [], "aggregation": {}}
 
-            eff_sens = self._effective_sensitivity(max_sensitivity, session_id)
+            eff_sens = self._effective_sensitivity(max_sensitivity, session_id, agent_id)
             clauses: list[str] = ["1 = 1"]
             params: list[Any] = []
             if domain:
@@ -2070,6 +2353,7 @@ class OneBrain:
             pending = self.list_pending(status="pending")
             audit_logs = self.get_audit_logs(limit=40)
             att_count = int(conn.execute("SELECT COUNT(*) FROM attachments_meta").fetchone()[0])
+            agent_policies = self.agent_policy_list()
 
             return {
                 "home": str(self.home),
@@ -2086,6 +2370,7 @@ class OneBrain:
                     "pending_edits": len(pending),
                     "inbox_total": len(inbox_items),
                     "attachments": att_count,
+                    "agents_count": len(agent_policies),
                 },
                 "core_files": core_files,
                 "tags": dict(sorted(tag_counts.items(), key=lambda kv: (-kv[1], kv[0]))),
@@ -2096,5 +2381,6 @@ class OneBrain:
                 "pending": pending,
                 "inbox": inbox_items,
                 "sessions": sessions,
+                "agent_policies": agent_policies,
                 "audit_logs": audit_logs,
             }

@@ -91,11 +91,16 @@ def _merge_json_file(path: Path, patch: dict[str, Any]) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def _mcp_stdio_entry(home: Path) -> dict[str, Any]:
+def _mcp_stdio_entry(home: Path, agent_id: str | None = None) -> dict[str, Any]:
+    args = ["-m", "onebrain.cli", "mcp", "--home", str(home)]
+    env: dict[str, str] = {"ONEBRAIN_HOME": str(home)}
+    if agent_id:
+        args.extend(["--agent", agent_id])
+        env["ONEBRAIN_AGENT_ID"] = agent_id
     return {
         "command": sys.executable,
-        "args": ["-m", "onebrain.cli", "mcp", "--home", str(home)],
-        "env": {"ONEBRAIN_HOME": str(home)},
+        "args": args,
+        "env": env,
     }
 
 
@@ -128,9 +133,15 @@ def connect_client(
         plugins["onebrain-mcp"] = {
             "transport": "streamable-http" if remote_url else "stdio",
             **(
-                {"url": remote_url, "headers": {"Authorization": "Bearer ${ONEBRAIN_AUTH_TOKEN}"}}
+                {
+                    "url": remote_url,
+                    "headers": {
+                        "Authorization": "Bearer ${ONEBRAIN_AUTH_TOKEN}",
+                        "X-OneBrain-Agent": "dsh",
+                    },
+                }
                 if remote_url
-                else _mcp_stdio_entry(home)
+                else _mcp_stdio_entry(home, agent_id="dsh")
             ),
             "meta": {"schema_assumption": "deepseek-harness >= 0.3.0 (experimental)"},
         }
@@ -150,10 +161,13 @@ def connect_client(
                         {
                             "type": "http",
                             "url": remote_url,
-                            "headers": {"Authorization": "Bearer ${ONEBRAIN_AUTH_TOKEN}"},
+                            "headers": {
+                                "Authorization": "Bearer ${ONEBRAIN_AUTH_TOKEN}",
+                                "X-OneBrain-Agent": "claude",
+                            },
                         }
                         if remote_url
-                        else _mcp_stdio_entry(home)
+                        else _mcp_stdio_entry(home, agent_id="claude")
                     )
                 },
                 "hooks": {
@@ -194,7 +208,7 @@ def connect_client(
                 f"{section_marker}\n"
                 "[mcp_servers.onebrain]\n"
                 f'command = "{py_escaped}"\n'
-                f'args = ["-m", "onebrain.cli", "mcp", "--home", "{home_escaped}"]\n'
+                f'args = ["-m", "onebrain.cli", "mcp", "--home", "{home_escaped}", "--agent", "codex"]\n'
                 f"{section_end}\n"
             )
         if config_toml.exists():
@@ -222,10 +236,13 @@ def connect_client(
                     "onebrain": (
                         {
                             "url": remote_url,
-                            "headers": {"Authorization": "Bearer ${ONEBRAIN_AUTH_TOKEN}"},
+                            "headers": {
+                                "Authorization": "Bearer ${ONEBRAIN_AUTH_TOKEN}",
+                                "X-OneBrain-Agent": "cursor",
+                            },
                         }
                         if remote_url
-                        else _mcp_stdio_entry(home)
+                        else _mcp_stdio_entry(home, agent_id="cursor")
                     )
                 }
             },
@@ -251,7 +268,10 @@ def connect_client(
                 "mcpServers": {
                     "onebrain": {
                         "url": endpoint,
-                        "headers": {"Authorization": "Bearer ${ONEBRAIN_AUTH_TOKEN}"},
+                        "headers": {
+                            "Authorization": "Bearer ${ONEBRAIN_AUTH_TOKEN}",
+                            "X-OneBrain-Agent": "kimi",
+                        },
                     }
                 }
             },
@@ -263,7 +283,9 @@ def connect_client(
 
     elif c in {"antigravity", "agy"}:
         mcp_cfg = target_dir / "mcp_config.json"
-        server_entry: dict[str, Any] = {"url": remote_url} if remote_url else _mcp_stdio_entry(home)
+        server_entry: dict[str, Any] = (
+            {"url": remote_url} if remote_url else _mcp_stdio_entry(home, agent_id="antigravity")
+        )
         _merge_json_file(mcp_cfg, {"mcpServers": {"onebrain": server_entry}})
         skill_file = target_dir / "skills" / "onebrain" / "SKILL.md"
         skill_file.parent.mkdir(parents=True, exist_ok=True)
@@ -280,10 +302,13 @@ def connect_client(
                     "onebrain": (
                         {
                             "url": remote_url,
-                            "headers": {"Authorization": "Bearer ${ONEBRAIN_AUTH_TOKEN}"},
+                            "headers": {
+                                "Authorization": "Bearer ${ONEBRAIN_AUTH_TOKEN}",
+                                "X-OneBrain-Agent": "cursor",
+                            },
                         }
                         if remote_url
-                        else _mcp_stdio_entry(home)
+                        else _mcp_stdio_entry(home, agent_id="cursor")
                     )
                 }
             },

@@ -268,6 +268,27 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       padding: 10px 16px; border-radius: 10px; font-size: 13px;
       box-shadow: 0 10px 30px rgba(0,0,0,0.45); z-index: 99;
     }
+    .toggle-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 10px;
+      margin-top: 12px;
+    }
+    .toggle-pill {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: #0e1420;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 8px 11px;
+      font-size: 12.5px;
+      cursor: pointer;
+    }
+    .toggle-pill input[type="checkbox"] {
+      width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer;
+    }
   </style>
 </head>
 <body>
@@ -309,6 +330,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 
       <nav class="tabs" id="tabBar">
         <button class="tab active" data-tab="memories">记忆库 <span class="badge-count" id="cntMemories">0</span></button>
+        <button class="tab" data-tab="agents">Agent 权限 <span class="badge-count" id="cntAgents">0</span></button>
         <button class="tab" data-tab="core">核心档案 <span class="badge-count">4</span></button>
         <button class="tab" data-tab="records">场景记录 <span class="badge-count" id="cntRecords">0</span></button>
         <button class="tab" data-tab="intents">提醒状态机 <span class="badge-count" id="cntIntents">0</span></button>
@@ -351,6 +373,30 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 
         <div class="chips" id="tagChips"></div>
         <div id="memoryList"></div>
+      </section>
+
+      <!-- Tab 1.5: Agent Permissions -->
+      <section id="panel-agents" class="hidden">
+        <div class="card">
+          <div class="card-header">
+            <strong>按 Agent 控制读写权限（记忆 / 会议 / 账单 / 提醒 / 隐私上限）</strong>
+            <span class="meta-row">首次通过 MCP 连接的 Agent 会自动出现在下方，也可提前添加规则</span>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+            <input id="newAgentId" placeholder="输入 Agent ID（如 antigravity, kimi, cursor）..." style="flex:1;min-width:200px;" />
+            <button class="primary" id="btnAddAgent">+ 添加 Agent 策略</button>
+          </div>
+          <div class="chips">
+            <span class="chip" onclick="quickAddAgent('antigravity')">+ antigravity</span>
+            <span class="chip" onclick="quickAddAgent('claude')">+ claude</span>
+            <span class="chip" onclick="quickAddAgent('codex')">+ codex</span>
+            <span class="chip" onclick="quickAddAgent('cursor')">+ cursor</span>
+            <span class="chip" onclick="quickAddAgent('dsh')">+ dsh</span>
+            <span class="chip" onclick="quickAddAgent('kimi')">+ kimi</span>
+            <span class="chip" onclick="quickAddAgent('openclaw')">+ openclaw</span>
+          </div>
+        </div>
+        <div id="agentsList"></div>
       </section>
 
       <!-- Tab 2: Core Markdown Files -->
@@ -469,21 +515,23 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       document.getElementById("homePath").textContent = d.home;
       document.getElementById("modeBadge").textContent = "mode: " + d.model_mode;
       document.getElementById("cntMemories").textContent = d.stats.active_memories;
+      document.getElementById("cntAgents").textContent = d.stats.agents_count || 0;
       document.getElementById("cntRecords").textContent = d.stats.total_records;
       document.getElementById("cntIntents").textContent = d.stats.armed_intents;
       document.getElementById("cntPending").textContent = d.stats.pending_edits;
 
       document.getElementById("statsGrid").innerHTML = [
         ["活跃记忆", d.stats.active_memories, "accent"],
+        ["已控 Agent", d.stats.agents_count || 0, ""],
         ["场景记录", d.stats.total_records, ""],
         ["有效提醒", d.stats.armed_intents, ""],
         ["待审批项", d.stats.pending_edits, d.stats.pending_edits > 0 ? "warn" : ""],
         ["收件箱", d.stats.inbox_total, ""],
-        ["外置附件", d.stats.attachments, ""],
       ].map(([l, v, cls]) => `<div class="stat"><div class="label">${l}</div><div class="value ${cls}">${v}</div></div>`).join("");
 
       renderTagChips(d.tags);
       renderMemories(d.memories);
+      renderAgents(d.agent_policies || []);
       renderCoreFiles(d.core_files);
       renderRecords(d.records, d.pack_aggregations);
       renderIntents(d.intents);
@@ -721,6 +769,97 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       }
     }
 
+    function renderAgents(agents) {
+      const box = document.getElementById("agentsList");
+      if (!agents || !agents.length) {
+        box.innerHTML = `<div class="empty">暂未配置 Agent 策略，点上方快捷按钮（如 + antigravity / + kimi）立即添加并精细开关权限。</div>`;
+        return;
+      }
+      box.innerHTML = agents.map(a => {
+        const blocked = new Set(a.blocked_domains || []);
+        const allowMeeting = a.can_write_records && !blocked.has("meeting");
+        const allowBill = a.can_write_records && !blocked.has("bill");
+        const aid = esc(a.agent_id);
+        return `
+          <div class="card">
+            <div class="card-header">
+              <div class="meta-row">
+                <strong class="mono" style="font-size:15px;color:var(--text);">${aid}</strong>
+                <span class="pill ${a.enabled ? 'owner' : 'expired'}">${a.enabled ? '已启用' : '已禁用'}</span>
+                <span class="pill ${esc(a.max_sensitivity)}">最高隐私: ${esc(a.max_sensitivity)}</span>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <select onchange="updateAgent('${aid}', {max_sensitivity: this.value})">
+                  <option value="normal" ${a.max_sensitivity === 'normal' ? 'selected' : ''}>隐私上限: normal</option>
+                  <option value="private" ${a.max_sensitivity === 'private' ? 'selected' : ''}>隐私上限: private</option>
+                  <option value="confidential" ${a.max_sensitivity === 'confidential' ? 'selected' : ''}>隐私上限: confidential</option>
+                </select>
+                <button class="danger" onclick="deleteAgent('${aid}')">移除</button>
+              </div>
+            </div>
+            <div class="toggle-grid">
+              <label class="toggle-pill">
+                <span>总开关 (启用接入)</span>
+                <input type="checkbox" ${a.enabled ? 'checked' : ''} onchange="updateAgent('${aid}', {enabled: this.checked})" />
+              </label>
+              <label class="toggle-pill">
+                <span>读取记忆与快照</span>
+                <input type="checkbox" ${a.can_read ? 'checked' : ''} onchange="updateAgent('${aid}', {can_read: this.checked})" />
+              </label>
+              <label class="toggle-pill">
+                <span>添加 / 修改记忆</span>
+                <input type="checkbox" ${a.can_write_memory ? 'checked' : ''} onchange="updateAgent('${aid}', {can_write_memory: this.checked})" />
+              </label>
+              <label class="toggle-pill">
+                <span>添加场景记录 (总)</span>
+                <input type="checkbox" ${a.can_write_records ? 'checked' : ''} onchange="updateAgent('${aid}', {can_write_records: this.checked})" />
+              </label>
+              <label class="toggle-pill">
+                <span>允许添加会议 (meeting)</span>
+                <input type="checkbox" ${allowMeeting ? 'checked' : ''} onchange="toggleAgentDomain('${aid}', 'meeting', this.checked)" />
+              </label>
+              <label class="toggle-pill">
+                <span>允许添加账单 (bill)</span>
+                <input type="checkbox" ${allowBill ? 'checked' : ''} onchange="toggleAgentDomain('${aid}', 'bill', this.checked)" />
+              </label>
+              <label class="toggle-pill">
+                <span>管理提醒状态机</span>
+                <input type="checkbox" ${a.can_manage_intents ? 'checked' : ''} onchange="updateAgent('${aid}', {can_manage_intents: this.checked})" />
+              </label>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    async function quickAddAgent(agentId) {
+      await api("/api/agents", { method: "POST", json: { agent_id: agentId } });
+      toast("已添加 Agent 策略: " + agentId);
+      await loadOverview();
+    }
+
+    async function updateAgent(agentId, patch) {
+      await api("/api/agents/" + encodeURIComponent(agentId), { method: "PUT", json: patch });
+      toast("已更新 " + agentId + " 权限");
+      await loadOverview();
+    }
+
+    async function toggleAgentDomain(agentId, domain, allow) {
+      const current = (state.overview?.agent_policies || []).find(a => a.agent_id === agentId);
+      const blocked = new Set(current?.blocked_domains || []);
+      if (allow) blocked.delete(domain); else blocked.add(domain);
+      const patch = { blocked_domains: Array.from(blocked) };
+      if (allow && current && !current.can_write_records) patch.can_write_records = true;
+      await updateAgent(agentId, patch);
+    }
+
+    async function deleteAgent(agentId) {
+      if (!confirm("确认移除 " + agentId + " 的策略？")) return;
+      await api("/api/agents/" + encodeURIComponent(agentId), { method: "DELETE" });
+      toast("已移除 " + agentId);
+      await loadOverview();
+    }
+
     async function forgetMemory(id) {
       if (!confirm("确认彻底遗忘这条记忆？将同步清除 SQLite、FTS5 与 Markdown 对应内容。")) return;
       await api("/api/memories/" + encodeURIComponent(id), { method: "DELETE" });
@@ -759,6 +898,13 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       toast(`整理完成 (${r.mode}): 归档过期 ${r.archived_expired || 0} 条`);
       await loadOverview();
     };
+    document.getElementById("btnAddAgent").onclick = async () => {
+      const aid = document.getElementById("newAgentId").value.trim();
+      if (!aid) return;
+      document.getElementById("newAgentId").value = "";
+      await quickAddAgent(aid);
+    };
+
     document.getElementById("btnAddMem").onclick = async () => {
       const content = document.getElementById("addMemText").value.trim();
       if (!content) return;
@@ -791,7 +937,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         document.querySelectorAll(".tab").forEach(b => b.classList.remove("active"));
         btn.classList.add("active");
         const target = btn.dataset.tab;
-        ["memories", "core", "records", "intents", "pending", "ops"].forEach(name => {
+        ["memories", "agents", "core", "records", "intents", "pending", "ops"].forEach(name => {
           document.getElementById("panel-" + name).classList.toggle("hidden", name !== target);
         });
       };

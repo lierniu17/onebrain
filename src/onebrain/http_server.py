@@ -48,7 +48,8 @@ def create_http_app(brain: OneBrain, auth_token: str | None) -> Starlette:
                 {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(exc)}},
                 status_code=400,
             )
-        resp = dispatcher.handle_request(payload)
+        agent_header = request.headers.get("x-onebrain-agent", "").strip() or None
+        resp = dispatcher.handle_request(payload, agent_id=agent_header)
         if resp is None:
             return Response(status_code=202)
         return JSONResponse(resp)
@@ -161,6 +162,45 @@ def create_http_app(brain: OneBrain, auth_token: str | None) -> Starlette:
             return JSONResponse({"error": "unauthorized"}, status_code=401)
         return JSONResponse(brain.consolidate())
 
+    async def api_agents(request: Request) -> Response:
+        if not _verify_bearer(request, auth_token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        if request.method == "POST":
+            body: dict[str, Any] = await request.json()
+            res = brain.agent_policy_set(
+                str(body["agent_id"]),
+                enabled=body.get("enabled"),
+                can_read=body.get("can_read"),
+                can_write_memory=body.get("can_write_memory"),
+                can_write_records=body.get("can_write_records"),
+                can_manage_intents=body.get("can_manage_intents"),
+                allowed_domains=body.get("allowed_domains"),
+                blocked_domains=body.get("blocked_domains"),
+                max_sensitivity=body.get("max_sensitivity"),
+            )
+            return JSONResponse(res)
+        return JSONResponse(brain.agent_policy_list())
+
+    async def api_agent_detail(request: Request) -> Response:
+        if not _verify_bearer(request, auth_token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        agent_id = str(request.path_params["agent_id"])
+        if request.method == "DELETE":
+            return JSONResponse(brain.agent_policy_delete(agent_id))
+        body: dict[str, Any] = await request.json()
+        res = brain.agent_policy_set(
+            agent_id,
+            enabled=body.get("enabled"),
+            can_read=body.get("can_read"),
+            can_write_memory=body.get("can_write_memory"),
+            can_write_records=body.get("can_write_records"),
+            can_manage_intents=body.get("can_manage_intents"),
+            allowed_domains=body.get("allowed_domains"),
+            blocked_domains=body.get("blocked_domains"),
+            max_sensitivity=body.get("max_sensitivity"),
+        )
+        return JSONResponse(res)
+
     return Starlette(
         routes=[
             Route("/", dashboard_ui, methods=["GET"]),
@@ -172,6 +212,8 @@ def create_http_app(brain: OneBrain, auth_token: str | None) -> Starlette:
             Route("/api/memories/{entry_id}", api_memory_delete, methods=["DELETE"]),
             Route("/api/pending/{pending_id}/{decision}", api_pending_resolve, methods=["POST"]),
             Route("/api/sessions/{session_id}/toggle", api_session_toggle, methods=["POST"]),
+            Route("/api/agents", api_agents, methods=["GET", "POST"]),
+            Route("/api/agents/{agent_id}", api_agent_detail, methods=["PUT", "DELETE"]),
             Route("/api/consolidate", api_consolidate, methods=["POST"]),
         ]
     )

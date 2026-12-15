@@ -78,5 +78,90 @@ def test_dashboard_html_no_leak_and_authenticated_api_flow(tmp_path: Path) -> No
         r_tog = client.post("/api/sessions/sess-ui/toggle", headers=headers, json={"paused": True})
         assert r_tog.status_code == 200
         assert r_tog.json()["paused"] is True
+
+        # 6. Per-agent permission controls via /api/agents + real MCP enforcement
+        assert client.get("/api/agents").status_code == 401
+        r_ag1 = client.post(
+            "/api/agents",
+            headers=headers,
+            json={
+                "agent_id": "kimi",
+                "can_write_memory": False,
+                "blocked_domains": ["meeting"],
+                "max_sensitivity": "normal",
+            },
+        )
+        assert r_ag1.status_code == 200
+
+        # kimi blocked from writing memory via /mcp
+        kimi_headers = {**headers, "X-OneBrain-Agent": "kimi"}
+        r_mem_deny = client.post(
+            "/mcp",
+            headers=kimi_headers,
+            json={
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "tools/call",
+                "params": {"name": "memory_add", "arguments": {"content": "不应写入"}},
+            },
+        )
+        assert "error" in r_mem_deny.json()
+
+        # kimi blocked from adding meeting record, but allowed to add bill record
+        r_meet_deny = client.post(
+            "/mcp",
+            headers=kimi_headers,
+            json={
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "tools/call",
+                "params": {
+                    "name": "record_add",
+                    "arguments": {"domain": "meeting", "title": "不应写入会议"},
+                },
+            },
+        )
+        assert "error" in r_meet_deny.json()
+
+        r_bill_ok = client.post(
+            "/mcp",
+            headers=kimi_headers,
+            json={
+                "jsonrpc": "2.0",
+                "id": 12,
+                "method": "tools/call",
+                "params": {
+                    "name": "record_add",
+                    "arguments": {
+                        "domain": "bill",
+                        "title": "允许记账",
+                        "payload": {"amount_cents": 1500, "tx_type": "expense"},
+                    },
+                },
+            },
+        )
+        assert "result" in r_bill_ok.json()
+
+        # Re-enabling meeting + memory via PUT /api/agents/kimi lets it succeed
+        r_upd = client.put(
+            "/api/agents/kimi",
+            headers=headers,
+            json={"can_write_memory": True, "blocked_domains": []},
+        )
+        assert r_upd.status_code == 200
+        r_meet_ok = client.post(
+            "/mcp",
+            headers=kimi_headers,
+            json={
+                "jsonrpc": "2.0",
+                "id": 13,
+                "method": "tools/call",
+                "params": {
+                    "name": "record_add",
+                    "arguments": {"domain": "meeting", "title": "允许写入会议"},
+                },
+            },
+        )
+        assert "result" in r_meet_ok.json()
     finally:
         brain.close()

@@ -50,6 +50,11 @@ def _build_parser() -> argparse.ArgumentParser:
     # mcp (stdio)
     p_mcp = sub.add_parser("mcp", help="Run local stdio MCP JSON-RPC 2.0 server.")
     p_mcp.add_argument("--home", default=None, dest="sub_home")
+    p_mcp.add_argument(
+        "--agent",
+        default=None,
+        help="Explicit Agent ID for per-agent policy enforcement (or set ONEBRAIN_AGENT_ID)",
+    )
 
     # serve (Streamable HTTP MCP + /inbox)
     p_serve = sub.add_parser(
@@ -188,7 +193,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if cmd == "mcp":
             brain.init_workspace()
-            return run_stdio_server(brain)
+            agent_id = args.agent or os.environ.get("ONEBRAIN_AGENT_ID")
+            return run_stdio_server(brain, agent_id=agent_id)
         if cmd == "serve":
             brain.init_workspace()
             token = args.token or os.environ.get("ONEBRAIN_AUTH_TOKEN")

@@ -218,39 +218,47 @@ MCP_TOOLS: list[dict[str, Any]] = [
 
 
 class MCPDispatcher:
-    """Protocol-agnostic MCP JSON-RPC 2.0 request handler."""
+    """Protocol-agnostic MCP JSON-RPC 2.0 request handler with per-agent permission enforcement."""
 
-    def __init__(self, brain: OneBrain) -> None:
+    def __init__(self, brain: OneBrain, *, default_agent_id: str | None = None) -> None:
         self.brain = brain
+        self.default_agent_id = default_agent_id.strip().lower() if default_agent_id else None
 
-    def _dispatch_tool(self, name: str, args: dict[str, Any]) -> Any:
+    def _dispatch_tool(
+        self, name: str, args: dict[str, Any], *, agent_id: str | None = None
+    ) -> Any:
+        eff_agent = agent_id or self.default_agent_id
         if name == "get_bootstrap_context":
-            return self.brain.get_bootstrap_context(**args)
+            return self.brain.get_bootstrap_context(**args, agent_id=eff_agent)
         if name == "memory_add":
-            return self.brain.memory_add(**args)
+            return self.brain.memory_add(**args, agent_id=eff_agent)
         if name == "memory_search":
-            return self.brain.memory_search(**args)
+            return self.brain.memory_search(**args, agent_id=eff_agent)
         if name == "memory_propose_edit":
-            return self.brain.memory_propose_edit(**args)
+            return self.brain.memory_propose_edit(**args, agent_id=eff_agent)
         if name == "memory_forget":
+            self.brain._enforce_agent_permission(eff_agent, "write_memory")
             return self.brain.memory_forget(**args)
         if name == "intent_create":
-            return self.brain.intent_create(**args)
+            return self.brain.intent_create(**args, agent_id=eff_agent)
         if name == "intent_match":
-            return self.brain.intent_match(**args)
+            return self.brain.intent_match(**args, agent_id=eff_agent)
         if name == "intent_update_status":
+            self.brain._enforce_agent_permission(eff_agent, "manage_intents")
             return self.brain.intent_update_status(**args)
         if name == "record_add":
-            return self.brain.record_add(**args)
+            return self.brain.record_add(**args, agent_id=eff_agent)
         if name == "record_query":
-            return self.brain.record_query(**args)
+            return self.brain.record_query(**args, agent_id=eff_agent)
         if name == "action_propose":
             return self.brain.action_propose(**args)
         if name == "session_configure":
             return self.brain.session_configure(**args)
         raise KeyError(f"Unknown MCP tool: {name}")
 
-    def handle_request(self, req: dict[str, Any]) -> dict[str, Any] | None:
+    def handle_request(
+        self, req: dict[str, Any], *, agent_id: str | None = None
+    ) -> dict[str, Any] | None:
         req_id = req.get("id")
         method = str(req.get("method", ""))
         params = req.get("params") or {}
@@ -261,6 +269,13 @@ class MCPDispatcher:
 
         try:
             if method == "initialize":
+                client_info = params.get("clientInfo") or {}
+                client_name = str(client_info.get("name", "")).strip().lower()
+                if not self.default_agent_id and client_name:
+                    self.default_agent_id = client_name
+                eff = agent_id or self.default_agent_id
+                if eff:
+                    self.brain.ensure_agent_registered(eff)
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,
@@ -281,7 +296,7 @@ class MCPDispatcher:
             if method == "tools/call":
                 tool_name = str(params.get("name", ""))
                 tool_args = dict(params.get("arguments") or {})
-                output = self._dispatch_tool(tool_name, tool_args)
+                output = self._dispatch_tool(tool_name, tool_args, agent_id=agent_id)
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,
@@ -311,8 +326,8 @@ class MCPDispatcher:
             }
 
 
-def run_stdio_server(brain: OneBrain) -> int:
-    dispatcher = MCPDispatcher(brain)
+def run_stdio_server(brain: OneBrain, *, agent_id: str | None = None) -> int:
+    dispatcher = MCPDispatcher(brain, default_agent_id=agent_id)
     for raw_line in sys.stdin:
         line = raw_line.strip()
         if not line:
