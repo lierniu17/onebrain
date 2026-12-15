@@ -14,3 +14,4 @@ build/
 *.sqlite-shm
 .DS_Store
 .env
+.obsidian/
