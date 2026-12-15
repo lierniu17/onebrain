@@ -48,7 +48,7 @@ uv run onebrain serve --home ~/.onebrain --host 127.0.0.1 --port 8765
 | :--- | :--- |
 | `onebrain init [--home DIR]` | Idempotently initialize Markdown files, `attachments/`, and SQLite WAL DB |
 | `onebrain mcp [--home DIR]` | Start local `stdio` JSON-RPC 2.0 MCP Server |
-| `onebrain serve [--host H] [--port P] [--token T]` | Start Streamable HTTP Remote MCP (`/mcp`) + Universal Inbox (`/inbox`) + `/health` |
+| `onebrain serve [--host H] [--port P] [--token T]` | Start Visual Memory Dashboard (`/`), Streamable HTTP Remote MCP (`/mcp`), Universal Inbox (`/inbox`), and `/health` |
 | `onebrain bootstrap [--session-id ID] [--max-sensitivity LVL]` | Output frozen bootstrap snapshot for host hooks |
 | `onebrain connect <antigravity\|agy\|dsh\|claude\|codex\|cursor\|kimi\|generic> [--target-dir DIR] [--remote-url URL]` | Generate/merge idempotent connector config & `SKILL.md` for any MCP/Skill host |
 | `onebrain session <id> --mode <off\|cli\|full> [--max-sensitivity LVL]` | Configure per-session mode and privacy cap |

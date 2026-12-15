@@ -1,4 +1,4 @@
-"""Streamable HTTP Remote MCP + Universal Inbox REST server."""
+"""Streamable HTTP Remote MCP + Universal Inbox REST + Visual Memory Dashboard server."""
 
 from __future__ import annotations
 
@@ -10,10 +10,11 @@ import uvicorn
 from starlette.applications import Starlette
 from starlette.datastructures import UploadFile
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
 from onebrain.brain import OneBrain, SecurityPolicyError
+from onebrain.dashboard import DASHBOARD_HTML
 from onebrain.mcp_server import MCPDispatcher
 from onebrain.security import is_loopback_host
 
@@ -30,6 +31,9 @@ def _verify_bearer(request: Request, expected_token: str | None) -> bool:
 
 def create_http_app(brain: OneBrain, auth_token: str | None) -> Starlette:
     dispatcher = MCPDispatcher(brain)
+
+    async def dashboard_ui(request: Request) -> Response:
+        return HTMLResponse(DASHBOARD_HTML)
 
     async def health(request: Request) -> Response:
         return JSONResponse({"status": "ok", "service": "onebrain"})
@@ -97,11 +101,78 @@ def create_http_app(brain: OneBrain, auth_token: str | None) -> Starlette:
         )
         return JSONResponse(res)
 
+    # --- Visual Dashboard Authenticated APIs --------------------------------
+
+    async def api_overview(request: Request) -> Response:
+        if not _verify_bearer(request, auth_token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        return JSONResponse(brain.get_dashboard_overview())
+
+    async def api_memories(request: Request) -> Response:
+        if not _verify_bearer(request, auth_token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        if request.method == "POST":
+            body: dict[str, Any] = await request.json()
+            res = brain.memory_add(
+                str(body.get("content", "")),
+                tags=list(body.get("tags") or []),
+                sensitivity=str(body.get("sensitivity", "normal")),
+                origin=str(body.get("origin", "owner")),
+                importance=int(body.get("importance", 5)),
+            )
+            return JSONResponse(res)
+        qp = request.query_params
+        items = brain.list_memories(
+            query=qp.get("q", ""),
+            tag=qp.get("tag", ""),
+            sensitivity=qp.get("sensitivity", ""),
+            origin=qp.get("origin", ""),
+            include_expired=qp.get("include_expired", "0") in {"1", "true", "yes"},
+            limit=int(qp.get("limit", "100")),
+        )
+        return JSONResponse(items)
+
+    async def api_memory_delete(request: Request) -> Response:
+        if not _verify_bearer(request, auth_token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        entry_id = str(request.path_params["entry_id"])
+        return JSONResponse(brain.memory_forget(entry_id=entry_id))
+
+    async def api_pending_resolve(request: Request) -> Response:
+        if not _verify_bearer(request, auth_token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        pending_id = str(request.path_params["pending_id"])
+        decision = str(request.path_params["decision"])
+        if decision not in {"approve", "reject"}:
+            return JSONResponse({"error": "invalid decision"}, status_code=400)
+        return JSONResponse(brain.resolve_pending(pending_id, approve=(decision == "approve")))
+
+    async def api_session_toggle(request: Request) -> Response:
+        if not _verify_bearer(request, auth_token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        session_id = str(request.path_params["session_id"])
+        body: dict[str, Any] = await request.json()
+        return JSONResponse(
+            brain.session_configure(session_id, paused=bool(body.get("paused", True)))
+        )
+
+    async def api_consolidate(request: Request) -> Response:
+        if not _verify_bearer(request, auth_token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        return JSONResponse(brain.consolidate())
+
     return Starlette(
         routes=[
+            Route("/", dashboard_ui, methods=["GET"]),
             Route("/health", health, methods=["GET"]),
             Route("/mcp", mcp_endpoint, methods=["POST"]),
             Route("/inbox", inbox_endpoint, methods=["POST"]),
+            Route("/api/overview", api_overview, methods=["GET"]),
+            Route("/api/memories", api_memories, methods=["GET", "POST"]),
+            Route("/api/memories/{entry_id}", api_memory_delete, methods=["DELETE"]),
+            Route("/api/pending/{pending_id}/{decision}", api_pending_resolve, methods=["POST"]),
+            Route("/api/sessions/{session_id}/toggle", api_session_toggle, methods=["POST"]),
+            Route("/api/consolidate", api_consolidate, methods=["POST"]),
         ]
     )
 

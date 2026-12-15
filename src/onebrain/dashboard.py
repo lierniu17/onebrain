@@ -1,0 +1,804 @@
+"""Self-contained Visual Memory Dashboard UI served at GET / (zero external CDN dependencies)."""
+
+from __future__ import annotations
+
+DASHBOARD_HTML = r"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="theme-color" content="#0b0f17" />
+  <title>OneBrain — Visual Memory Hub</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --surface: #131926;
+      --surface-2: #192133;
+      --border: #253047;
+      --text: #e6ecf5;
+      --muted: #8b9bb4;
+      --accent: #6366f1;
+      --accent-soft: rgba(99, 102, 241, 0.16);
+      --emerald: #10b981;
+      --amber: #f59e0b;
+      --rose: #f43f5e;
+      --cyan: #06b6d4;
+      --radius: 12px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", sans-serif;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      line-height: 1.55;
+      min-height: 100vh;
+    }
+    .shell {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 20px 18px 60px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding-bottom: 18px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 20px;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .logo {
+      width: 38px; height: 38px; border-radius: 10px;
+      background: linear-gradient(135deg, #6366f1, #06b6d4);
+      display: grid; place-items: center; font-weight: 800; font-size: 18px; color: #fff;
+      box-shadow: 0 6px 20px rgba(99, 102, 241, 0.35);
+    }
+    .brand h1 { font-size: 19px; letter-spacing: -0.02em; }
+    .brand .sub { font-size: 12px; color: var(--muted); font-family: var(--mono); }
+    .header-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+    button, .btn {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 13px;
+      font-size: 13px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    button:hover { border-color: var(--accent); background: #1e2840; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 500; }
+    button.primary:hover { background: #5558e6; }
+    button.danger { color: #fda4af; border-color: rgba(244, 63, 94, 0.35); }
+    button.danger:hover { background: rgba(244, 63, 94, 0.16); border-color: var(--rose); }
+    button.success { color: #6ee7b7; border-color: rgba(16, 185, 129, 0.35); }
+    button.success:hover { background: rgba(16, 185, 129, 0.16); border-color: var(--emerald); }
+
+    input, select, textarea {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: 13px;
+      font-family: inherit;
+      outline: none;
+    }
+    input:focus, select:focus, textarea:focus { border-color: var(--accent); }
+
+    /* Auth Gate */
+    .auth-card {
+      max-width: 440px;
+      margin: 72px auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px;
+    }
+    .auth-card h2 { font-size: 18px; margin-bottom: 8px; }
+    .auth-card p { font-size: 13px; color: var(--muted); margin-bottom: 16px; }
+    .auth-row { display: flex; gap: 8px; }
+    .auth-row input { flex: 1; font-family: var(--mono); }
+    .error-msg { color: #fda4af; font-size: 12px; margin-top: 10px; min-height: 18px; }
+
+    /* Stats Strip */
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+    .stat {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+    }
+    .stat .label { font-size: 12px; color: var(--muted); }
+    .stat .value { font-size: 24px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
+    .stat .value.accent { color: #818cf8; }
+    .stat .value.warn { color: var(--amber); }
+
+    /* Tabs */
+    .tabs {
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      padding-bottom: 6px;
+      margin-bottom: 18px;
+    }
+    .tab {
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--muted);
+      padding: 8px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 500;
+      white-space: nowrap;
+    }
+    .tab.active {
+      background: var(--accent-soft);
+      border-color: rgba(99, 102, 241, 0.45);
+      color: #c7d2fe;
+    }
+    .badge-count {
+      display: inline-block;
+      margin-left: 5px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 11px;
+      background: var(--surface-2);
+      color: var(--muted);
+    }
+    .tab.active .badge-count { background: rgba(99, 102, 241, 0.35); color: #e0e7ff; }
+
+    /* Toolbar & Chips */
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .toolbar input[type="search"] { flex: 1; min-width: 210px; }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
+    .chip {
+      font-size: 12px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .chip.active { background: var(--accent-soft); border-color: var(--accent); color: #c7d2fe; }
+
+    /* Cards & Lists */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+      margin-bottom: 12px;
+    }
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+    }
+    .meta-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-family: var(--mono);
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+    }
+    .pill.normal { color: #93c5fd; border-color: rgba(59, 130, 246, 0.35); }
+    .pill.private { color: #fcd34d; border-color: rgba(245, 158, 11, 0.35); }
+    .pill.confidential { color: #fda4af; border-color: rgba(244, 63, 94, 0.35); }
+    .pill.owner { color: #6ee7b7; border-color: rgba(16, 185, 129, 0.35); }
+    .pill.agent { color: #a5b4fc; border-color: rgba(99, 102, 241, 0.35); }
+    .pill.untrusted { color: #fda4af; border-color: rgba(244, 63, 94, 0.5); }
+    .pill.cron { color: #94a3b8; }
+    .pill.expired { color: #fda4af; background: rgba(244, 63, 94, 0.12); }
+
+    .mem-content { font-size: 14px; color: var(--text); white-space: pre-wrap; word-break: break-word; margin-bottom: 10px; }
+
+    /* Quick Add Form */
+    .quick-add {
+      display: grid;
+      grid-template-columns: 1fr auto auto auto;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+    @media (max-width: 720px) {
+      .quick-add { grid-template-columns: 1fr 1fr; }
+      .quick-add input:first-child { grid-column: 1 / -1; }
+    }
+
+    /* Core Markdown Grid */
+    .md-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }
+    .md-pre {
+      background: #0d121d;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 360px;
+      overflow-y: auto;
+      color: #cbd5e1;
+      margin-top: 10px;
+    }
+    .bar-track { height: 6px; background: var(--surface-2); border-radius: 999px; overflow: hidden; margin-top: 6px; }
+    .bar-fill { height: 100%; background: linear-gradient(90deg, #6366f1, #06b6d4); border-radius: 999px; }
+    .bar-fill.warn { background: var(--amber); }
+    .bar-fill.danger { background: var(--rose); }
+
+    /* Tables */
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { color: var(--muted); font-weight: 500; font-size: 12px; }
+    .mono { font-family: var(--mono); font-size: 12px; }
+    .empty { text-align: center; padding: 36px 16px; color: var(--muted); font-size: 13px; }
+    .hidden { display: none !important; }
+    .step-list { list-style: none; margin-top: 8px; display: grid; gap: 6px; }
+    .step-item {
+      display: flex; align-items: center; gap: 8px;
+      background: #0e1420; padding: 8px 10px; border-radius: 8px; font-size: 13px;
+    }
+    .toast {
+      position: fixed; right: 20px; bottom: 20px;
+      background: #1e293b; border: 1px solid var(--accent); color: var(--text);
+      padding: 10px 16px; border-radius: 10px; font-size: 13px;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.45); z-index: 99;
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <div id="authGate" class="auth-card hidden">
+      <div class="brand" style="margin-bottom: 14px;">
+        <div class="logo">O</div>
+        <div>
+          <h1>OneBrain Visual Hub</h1>
+          <div class="sub">Bearer Token Required</div>
+        </div>
+      </div>
+      <p>请输入启动 <code>onebrain serve</code> 时设置的 <code>ONEBRAIN_AUTH_TOKEN</code>（本地默认测试为 <code>dev-token</code>）。Token 仅保存在当前浏览器本地。</p>
+      <div class="auth-row">
+        <input id="tokenInput" type="password" placeholder="输入 Bearer Token..." />
+        <button class="primary" id="tokenSubmit">连接</button>
+      </div>
+      <div id="authError" class="error-msg"></div>
+    </div>
+
+    <div id="app" class="hidden">
+      <header>
+        <div class="brand">
+          <div class="logo">O</div>
+          <div>
+            <h1>OneBrain</h1>
+            <div class="sub" id="homePath">Loading...</div>
+          </div>
+        </div>
+        <div class="header-actions">
+          <span class="pill" id="modeBadge">pure_kernel</span>
+          <button id="btnConsolidate">运行整理</button>
+          <button class="primary" id="btnRefresh">刷新</button>
+          <button id="btnLogout" title="清除本地 Token">断开</button>
+        </div>
+      </header>
+
+      <section class="stats" id="statsGrid"></section>
+
+      <nav class="tabs" id="tabBar">
+        <button class="tab active" data-tab="memories">记忆库 <span class="badge-count" id="cntMemories">0</span></button>
+        <button class="tab" data-tab="core">核心档案 <span class="badge-count">4</span></button>
+        <button class="tab" data-tab="records">场景记录 <span class="badge-count" id="cntRecords">0</span></button>
+        <button class="tab" data-tab="intents">提醒状态机 <span class="badge-count" id="cntIntents">0</span></button>
+        <button class="tab" data-tab="pending">待审批 <span class="badge-count" id="cntPending">0</span></button>
+        <button class="tab" data-tab="ops">收件箱 & 审计</button>
+      </nav>
+
+      <!-- Tab 1: Memories -->
+      <section id="panel-memories">
+        <div class="quick-add">
+          <input id="addMemText" placeholder="快速写入一条新记忆（例如：周五晚 7 点上线会，忌辣）..." />
+          <input id="addMemTags" placeholder="标签如 work,life" style="width: 150px;" />
+          <select id="addMemSens">
+            <option value="normal">normal</option>
+            <option value="private">private</option>
+            <option value="confidential">confidential</option>
+          </select>
+          <button class="primary" id="btnAddMem">+ 记住</button>
+        </div>
+
+        <div class="toolbar">
+          <input id="searchInput" type="search" placeholder="FTS5 中英文实时搜索记忆..." />
+          <select id="filterSens">
+            <option value="">全部隐私级</option>
+            <option value="normal">normal</option>
+            <option value="private">private</option>
+            <option value="confidential">confidential</option>
+          </select>
+          <select id="filterOrigin">
+            <option value="">全部来源</option>
+            <option value="owner">owner</option>
+            <option value="agent">agent</option>
+            <option value="untrusted">untrusted</option>
+            <option value="cron">cron</option>
+          </select>
+          <label style="display:flex;align-items:center;gap:5px;font-size:12px;color:var(--muted);padding:0 6px;">
+            <input type="checkbox" id="filterExpired" /> 显示已过期
+          </label>
+        </div>
+
+        <div class="chips" id="tagChips"></div>
+        <div id="memoryList"></div>
+      </section>
+
+      <!-- Tab 2: Core Markdown Files -->
+      <section id="panel-core" class="hidden">
+        <div class="md-grid" id="coreGrid"></div>
+      </section>
+
+      <!-- Tab 3: Scenario Records -->
+      <section id="panel-records" class="hidden">
+        <div id="packSummary"></div>
+        <div id="recordsList"></div>
+      </section>
+
+      <!-- Tab 4: Standing Intents -->
+      <section id="panel-intents" class="hidden">
+        <div id="intentsList"></div>
+      </section>
+
+      <!-- Tab 5: Pending Approvals -->
+      <section id="panel-pending" class="hidden">
+        <div id="pendingList"></div>
+      </section>
+
+      <!-- Tab 6: Inbox, Sessions & Audit -->
+      <section id="panel-ops" class="hidden">
+        <div class="card">
+          <div class="card-header"><strong>快速投递到 Universal Inbox (/inbox)</strong></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <input id="inboxText" style="flex:1;min-width:220px;" placeholder="模拟手机快捷指令投递一段文字或碎片..." />
+            <button class="primary" id="btnInboxSend">投递</button>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-header"><strong>Session 开关控制</strong></div>
+          <div id="sessionsList"></div>
+        </div>
+        <div class="card">
+          <div class="card-header"><strong>最近收件箱条目</strong></div>
+          <div id="inboxList"></div>
+        </div>
+        <div class="card">
+          <div class="card-header"><strong>审计与熔断日志 (audit_logs)</strong></div>
+          <div style="overflow-x:auto;" id="auditTable"></div>
+        </div>
+      </section>
+    </div>
+  </div>
+  <div id="toast" class="toast hidden"></div>
+
+  <script>
+    const TOKEN_KEY = "onebrain_auth_token";
+    let state = { overview: null, activeTag: "", activeTab: "memories" };
+
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+    }
+    function fmtTime(ts) {
+      if (!ts) return "-";
+      return new Date(ts * 1000).toLocaleString("zh-CN", { hour12: false });
+    }
+    function toast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.remove("hidden");
+      clearTimeout(toast._t);
+      toast._t = setTimeout(() => el.classList.add("hidden"), 2600);
+    }
+    function getToken() { return localStorage.getItem(TOKEN_KEY) || ""; }
+
+    async function api(path, opts = {}) {
+      const headers = { ...(opts.headers || {}) };
+      const tok = getToken();
+      if (tok) headers["Authorization"] = "Bearer " + tok;
+      if (opts.json !== undefined) {
+        headers["Content-Type"] = "application/json";
+        opts.body = JSON.stringify(opts.json);
+      }
+      const res = await fetch(path, { ...opts, headers });
+      if (res.status === 401) {
+        showAuth("鉴权失败（401），请检查 Bearer Token");
+        throw new Error("Unauthorized");
+      }
+      if (!res.ok) {
+        const txt = await res.text();
+        throw new Error(txt || ("HTTP " + res.status));
+      }
+      return res.json();
+    }
+
+    function showAuth(errMsg = "") {
+      document.getElementById("app").classList.add("hidden");
+      document.getElementById("authGate").classList.remove("hidden");
+      document.getElementById("authError").textContent = errMsg;
+      document.getElementById("tokenInput").focus();
+    }
+
+    function showApp() {
+      document.getElementById("authGate").classList.add("hidden");
+      document.getElementById("app").classList.remove("hidden");
+    }
+
+    async function loadOverview() {
+      try {
+        const data = await api("/api/overview");
+        state.overview = data;
+        showApp();
+        renderAll();
+      } catch (e) {
+        if (e.message !== "Unauthorized") toast("加载失败: " + e.message);
+      }
+    }
+
+    function renderAll() {
+      const d = state.overview;
+      if (!d) return;
+      document.getElementById("homePath").textContent = d.home;
+      document.getElementById("modeBadge").textContent = "mode: " + d.model_mode;
+      document.getElementById("cntMemories").textContent = d.stats.active_memories;
+      document.getElementById("cntRecords").textContent = d.stats.total_records;
+      document.getElementById("cntIntents").textContent = d.stats.armed_intents;
+      document.getElementById("cntPending").textContent = d.stats.pending_edits;
+
+      document.getElementById("statsGrid").innerHTML = [
+        ["活跃记忆", d.stats.active_memories, "accent"],
+        ["场景记录", d.stats.total_records, ""],
+        ["有效提醒", d.stats.armed_intents, ""],
+        ["待审批项", d.stats.pending_edits, d.stats.pending_edits > 0 ? "warn" : ""],
+        ["收件箱", d.stats.inbox_total, ""],
+        ["外置附件", d.stats.attachments, ""],
+      ].map(([l, v, cls]) => `<div class="stat"><div class="label">${l}</div><div class="value ${cls}">${v}</div></div>`).join("");
+
+      renderTagChips(d.tags);
+      renderMemories(d.memories);
+      renderCoreFiles(d.core_files);
+      renderRecords(d.records, d.pack_aggregations);
+      renderIntents(d.intents);
+      renderPending(d.pending);
+      renderOps(d);
+    }
+
+    function renderTagChips(tags) {
+      const entries = Object.entries(tags || {});
+      const allActive = state.activeTag === "" ? "active" : "";
+      let html = `<span class="chip ${allActive}" data-tag="">全部标签</span>`;
+      for (const [t, c] of entries) {
+        const act = state.activeTag === t ? "active" : "";
+        html += `<span class="chip ${act}" data-tag="${esc(t)}">#${esc(t)} (${c})</span>`;
+      }
+      const box = document.getElementById("tagChips");
+      box.innerHTML = html;
+      box.querySelectorAll(".chip").forEach(el => {
+        el.onclick = () => {
+          state.activeTag = el.dataset.tag || "";
+          refreshMemories();
+        };
+      });
+    }
+
+    async function refreshMemories() {
+      const q = document.getElementById("searchInput").value.trim();
+      const sens = document.getElementById("filterSens").value;
+      const origin = document.getElementById("filterOrigin").value;
+      const incExp = document.getElementById("filterExpired").checked ? "1" : "0";
+      const params = new URLSearchParams({ q, tag: state.activeTag, sensitivity: sens, origin, include_expired: incExp });
+      const items = await api("/api/memories?" + params.toString());
+      renderTagChips(state.overview?.tags || {});
+      renderMemories(items);
+    }
+
+    function renderMemories(items) {
+      const box = document.getElementById("memoryList");
+      if (!items || !items.length) {
+        box.innerHTML = `<div class="empty">暂无匹配的记忆条目</div>`;
+        return;
+      }
+      box.innerHTML = items.map(m => `
+        <div class="card">
+          <div class="card-header">
+            <div class="meta-row">
+              <span class="pill ${esc(m.origin)}">origin:${esc(m.origin)}</span>
+              <span class="pill ${esc(m.sensitivity)}">${esc(m.sensitivity)}</span>
+              <span class="pill">imp:${esc(m.importance)}</span>
+              ${m.expired ? '<span class="pill expired">EXPIRED</span>' : ''}
+              ${(m.tags || []).map(t => `<span class="pill">#${esc(t)}</span>`).join("")}
+            </div>
+            <button class="danger" onclick="forgetMemory('${esc(m.id)}')">彻底遗忘</button>
+          </div>
+          <div class="mem-content">${esc(m.content)}</div>
+          <div class="meta-row mono">
+            <span>${esc(m.id)}</span>
+            ${m.created_at ? `<span>· ${fmtTime(m.created_at)}</span>` : ""}
+            ${m.recall_count !== undefined ? `<span>· 召回 ${m.recall_count} 次</span>` : ""}
+            ${m.score !== undefined ? `<span>· 匹配分 ${m.score}</span>` : ""}
+          </div>
+        </div>
+      `).join("");
+    }
+
+    function renderCoreFiles(files) {
+      document.getElementById("coreGrid").innerHTML = files.map(f => {
+        const pct = f.limit ? Math.min(100, Math.round((f.length / f.limit) * 100)) : 0;
+        const barCls = pct >= 90 ? "danger" : pct >= 70 ? "warn" : "";
+        const budgetText = f.limit ? `${f.length} / ${f.limit} chars (${pct}%)` : `${f.length} chars (append-only)`;
+        return `
+          <div class="card">
+            <div class="card-header">
+              <strong>${esc(f.name)}</strong>
+              <span class="mono" style="color:var(--muted)">${budgetText}</span>
+            </div>
+            ${f.limit ? `<div class="bar-track"><div class="bar-fill ${barCls}" style="width:${pct}%"></div></div>` : ""}
+            <pre class="md-pre">${esc(f.content || "(空)")}</pre>
+          </div>
+        `;
+      }).join("");
+    }
+
+    function renderRecords(records, aggs) {
+      const sumBox = document.getElementById("packSummary");
+      const cards = [];
+      if (aggs.bill) {
+        const b = aggs.bill;
+        const cats = Object.entries(b.by_category_cents || {})
+          .map(([k, v]) => `<span class="pill">${esc(k)}: ${(v/100).toFixed(2)}</span>`).join(" ");
+        cards.push(`
+          <div class="card">
+            <div class="card-header"><strong>💰 账单汇总 (Bill Pack · 整数分精算)</strong><span class="pill normal">净支出 ¥${esc(b.net_expense_display)}</span></div>
+            <div class="meta-row">总支出 ¥${(b.gross_expense_cents/100).toFixed(2)} · 退款回冲 ¥${(b.refund_cents/100).toFixed(2)} · 内部流转 ¥${(b.internal_transfer_cents/100).toFixed(2)}</div>
+            <div class="meta-row" style="margin-top:8px;">${cats}</div>
+          </div>
+        `);
+      }
+      if (aggs.meeting) {
+        const m = aggs.meeting;
+        cards.push(`
+          <div class="card">
+            <div class="card-header"><strong>📋 会议汇总 (Meeting Pack)</strong><span class="pill agent">未闭环待办 ${m.open_action_items}</span></div>
+            <div class="meta-row">累计会议 ${m.total_meetings} 场 · 沉淀决策 ${m.total_decisions} 条</div>
+          </div>
+        `);
+      }
+      sumBox.innerHTML = cards.join("");
+
+      const listBox = document.getElementById("recordsList");
+      if (!records.length) {
+        listBox.innerHTML = `<div class="empty">暂无结构化场景记录</div>`;
+        return;
+      }
+      listBox.innerHTML = records.map(r => {
+        let extra = "";
+        if (r.domain === "study_plan" && Array.isArray(r.payload?.steps)) {
+          extra = `<ul class="step-list">` + r.payload.steps.map(s =>
+            `<li class="step-item"><span>${s.status === "done" ? "✅" : "⬜"}</span><span>${esc(s.order)}. ${esc(s.item)}</span></li>`
+          ).join("") + `</ul>`;
+        } else {
+          extra = `<pre class="md-pre" style="max-height:180px;">${esc(JSON.stringify(r.payload, null, 2))}</pre>`;
+        }
+        return `
+          <div class="card">
+            <div class="card-header">
+              <strong>${esc(r.title)}</strong>
+              <div class="meta-row">
+                <span class="pill agent">${esc(r.domain)}</span>
+                <span class="pill ${esc(r.sensitivity)}">${esc(r.sensitivity)}</span>
+                ${(r.tags || []).map(t => `<span class="pill">#${esc(t)}</span>`).join("")}
+              </div>
+            </div>
+            ${extra}
+          </div>
+        `;
+      }).join("");
+    }
+
+    function renderIntents(intents) {
+      const box = document.getElementById("intentsList");
+      if (!intents.length) {
+        box.innerHTML = `<div class="empty">暂无 Standing Intents 提醒</div>`;
+        return;
+      }
+      box.innerHTML = intents.map(i => `
+        <div class="card">
+          <div class="card-header">
+            <strong>${esc(i.title)}</strong>
+            <div class="meta-row">
+              <span class="pill">${esc(i.status)}</span>
+              <span class="pill">${esc(i.trigger_type)}</span>
+              <span class="pill">触发 ${i.fire_count}/${i.max_fires}</span>
+              <span class="pill ${esc(i.sensitivity)}">${esc(i.sensitivity)}</span>
+            </div>
+          </div>
+          <div class="mem-content">${esc(i.content)}</div>
+          <div class="meta-row mono">
+            关键词: ${(i.keywords || []).map(k => `"${esc(k)}"`).join(", ") || "-"}
+            · 冷却: ${Math.round(i.cooldown_seconds / 3600)}h
+          </div>
+        </div>
+      `).join("");
+    }
+
+    function renderPending(pending) {
+      const box = document.getElementById("pendingList");
+      if (!pending.length) {
+        box.innerHTML = `<div class="empty">🎉 当前没有待审批的删改提案或外部高危动作</div>`;
+        return;
+      }
+      box.innerHTML = pending.map(p => `
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <span class="pill private">${esc(p.kind)}</span>
+              <strong style="margin-left:6px;">${esc(p.action)} → ${esc(p.target)}</strong>
+            </div>
+            <div style="display:flex;gap:8px;">
+              <button class="success" onclick="resolvePending('${esc(p.id)}', true)">批准执行</button>
+              <button class="danger" onclick="resolvePending('${esc(p.id)}', false)">拒绝</button>
+            </div>
+          </div>
+          ${p.old_text ? `<div class="meta-row">原文：<code>${esc(p.old_text)}</code></div>` : ""}
+          ${p.new_content ? `<div class="meta-row">新文：<code>${esc(p.new_content)}</code></div>` : ""}
+          <pre class="md-pre" style="max-height:140px;">${esc(JSON.stringify(p.payload, null, 2))}</pre>
+        </div>
+      `).join("");
+    }
+
+    function renderOps(d) {
+      const sBox = document.getElementById("sessionsList");
+      if (!d.sessions.length) {
+        sBox.innerHTML = `<div class="empty" style="padding:14px;">暂无已注册的会话状态</div>`;
+      } else {
+        sBox.innerHTML = d.sessions.map(s => `
+          <div class="card-header" style="padding:8px 0;border-bottom:1px solid var(--border);">
+            <div class="meta-row">
+              <strong class="mono">${esc(s.session_id)}</strong>
+              <span class="pill">mode:${esc(s.mode)}</span>
+              <span class="pill ${esc(s.max_sensitivity)}">max:${esc(s.max_sensitivity)}</span>
+              <span class="pill ${s.paused ? 'expired' : 'owner'}">${s.paused ? '已静音暂停' : '运行中'}</span>
+            </div>
+            <button onclick="toggleSession('${esc(s.session_id)}', ${!s.paused})">${s.paused ? '恢复' : '暂停'}</button>
+          </div>
+        `).join("");
+      }
+
+      const iBox = document.getElementById("inboxList");
+      if (!d.inbox.length) {
+        iBox.innerHTML = `<div class="empty" style="padding:14px;">收件箱为空</div>`;
+      } else {
+        iBox.innerHTML = d.inbox.map(x => `
+          <div style="padding:8px 0;border-bottom:1px solid var(--border);">
+            <div class="meta-row"><span class="pill">${esc(x.channel)}</span><span class="pill">${esc(x.status)}</span><span>${fmtTime(x.created_at)}</span></div>
+            <div style="font-size:13px;margin-top:4px;">${esc(x.content)}</div>
+          </div>
+        `).join("");
+      }
+
+      const aBox = document.getElementById("auditTable");
+      if (!d.audit_logs.length) {
+        aBox.innerHTML = `<div class="empty" style="padding:14px;">暂无审计日志</div>`;
+      } else {
+        aBox.innerHTML = `<table><thead><tr><th>时间</th><th>行为</th><th>目标</th><th>状态</th><th>Token</th></tr></thead><tbody>` +
+          d.audit_logs.map(a => `
+            <tr>
+              <td class="mono">${fmtTime(a.ts)}</td>
+              <td class="mono">${esc(a.action)}</td>
+              <td class="mono">${esc(a.target || "-")}</td>
+              <td><span class="pill">${esc(a.status)}</span></td>
+              <td class="mono">${a.tokens_in + a.tokens_out}</td>
+            </tr>
+          `).join("") + `</tbody></table>`;
+      }
+    }
+
+    async function forgetMemory(id) {
+      if (!confirm("确认彻底遗忘这条记忆？将同步清除 SQLite、FTS5 与 Markdown 对应内容。")) return;
+      await api("/api/memories/" + encodeURIComponent(id), { method: "DELETE" });
+      toast("已彻底遗忘 " + id);
+      await loadOverview();
+    }
+
+    async function resolvePending(id, approve) {
+      await api(`/api/pending/${encodeURIComponent(id)}/${approve ? "approve" : "reject"}`, { method: "POST" });
+      toast(approve ? "已批准并落盘" : "已拒绝提案");
+      await loadOverview();
+    }
+
+    async function toggleSession(sid, paused) {
+      await api(`/api/sessions/${encodeURIComponent(sid)}/toggle`, { method: "POST", json: { paused } });
+      toast(paused ? "会话已静音暂停" : "会话已恢复");
+      await loadOverview();
+    }
+
+    // Bind UI events
+    document.getElementById("tokenSubmit").onclick = () => {
+      const val = document.getElementById("tokenInput").value.trim();
+      localStorage.setItem(TOKEN_KEY, val);
+      loadOverview();
+    };
+    document.getElementById("tokenInput").addEventListener("keydown", e => {
+      if (e.key === "Enter") document.getElementById("tokenSubmit").click();
+    });
+    document.getElementById("btnLogout").onclick = () => {
+      localStorage.removeItem(TOKEN_KEY);
+      showAuth("已清除本地 Token");
+    };
+    document.getElementById("btnRefresh").onclick = loadOverview;
+    document.getElementById("btnConsolidate").onclick = async () => {
+      const r = await api("/api/consolidate", { method: "POST" });
+      toast(`整理完成 (${r.mode}): 归档过期 ${r.archived_expired || 0} 条`);
+      await loadOverview();
+    };
+    document.getElementById("btnAddMem").onclick = async () => {
+      const content = document.getElementById("addMemText").value.trim();
+      if (!content) return;
+      const tags = document.getElementById("addMemTags").value.split(/[,，\s]+/).map(s => s.trim()).filter(Boolean);
+      const sensitivity = document.getElementById("addMemSens").value;
+      await api("/api/memories", { method: "POST", json: { content, tags, sensitivity } });
+      document.getElementById("addMemText").value = "";
+      toast("已存入 OneBrain");
+      await loadOverview();
+    };
+    document.getElementById("btnInboxSend").onclick = async () => {
+      const content = document.getElementById("inboxText").value.trim();
+      if (!content) return;
+      await api("/inbox", { method: "POST", json: { content, channel: "web_dashboard" } });
+      document.getElementById("inboxText").value = "";
+      toast("已投递到 /inbox");
+      await loadOverview();
+    };
+
+    let searchTimer = null;
+    ["searchInput", "filterSens", "filterOrigin", "filterExpired"].forEach(id => {
+      document.getElementById(id).addEventListener("input", () => {
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(refreshMemories, 180);
+      });
+    });
+
+    document.querySelectorAll(".tab").forEach(btn => {
+      btn.onclick = () => {
+        document.querySelectorAll(".tab").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        const target = btn.dataset.tab;
+        ["memories", "core", "records", "intents", "pending", "ops"].forEach(name => {
+          document.getElementById("panel-" + name).classList.toggle("hidden", name !== target);
+        });
+      };
+    });
+
+    loadOverview();
+  </script>
+</body>
+</html>
+"""

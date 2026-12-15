@@ -1905,3 +1905,196 @@ class OneBrain:
                 }
                 for r in rows
             ]
+
+    def list_memories(
+        self,
+        *,
+        query: str = "",
+        tag: str = "",
+        sensitivity: str = "",
+        origin: str = "",
+        include_expired: bool = False,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            if query.strip():
+                tags_filter = [tag.strip()] if tag.strip() else None
+                hits = self.memory_search(
+                    query.strip(),
+                    tags=tags_filter,
+                    max_sensitivity="confidential",
+                    include_expired=include_expired,
+                    limit=limit,
+                )
+                if sensitivity.strip():
+                    hits = [h for h in hits if h["sensitivity"] == sensitivity.strip().lower()]
+                if origin.strip():
+                    hits = [h for h in hits if h["origin"] == origin.strip().lower()]
+                return hits
+
+            conn = self._get_conn()
+            now_ts = time.time()
+            rows = conn.execute(
+                "SELECT * FROM memory_entries WHERE archived_at IS NULL ORDER BY created_at DESC LIMIT ?",
+                (max(limit * 2, 200),),
+            ).fetchall()
+            out: list[dict[str, Any]] = []
+            for row in rows:
+                valid_until = row["valid_until"]
+                expired = valid_until is not None and float(valid_until) < now_ts
+                if not include_expired and expired:
+                    continue
+                if sensitivity.strip() and str(row["sensitivity"]) != sensitivity.strip().lower():
+                    continue
+                if origin.strip() and str(row["origin"]) != origin.strip().lower():
+                    continue
+                row_tags: list[str] = json.loads(row["tags_json"])
+                if tag.strip() and tag.strip().lower() not in {t.lower() for t in row_tags}:
+                    continue
+                out.append(
+                    {
+                        "id": str(row["id"]),
+                        "content": str(row["content"]),
+                        "tags": row_tags,
+                        "sensitivity": str(row["sensitivity"]),
+                        "origin": str(row["origin"]),
+                        "source_ref": row["source_ref"],
+                        "project_key": row["project_key"],
+                        "importance": int(row["importance"]),
+                        "recall_count": int(row["recall_count"]),
+                        "valid_until": valid_until,
+                        "expired": expired,
+                        "created_at": float(row["created_at"]),
+                    }
+                )
+                if len(out) >= limit:
+                    break
+            return out
+
+    def get_dashboard_overview(self) -> dict[str, Any]:
+        with self._lock:
+            conn = self._get_conn()
+            now_ts = time.time()
+
+            core_specs = [
+                ("MEMORY.md", self.memory_char_limit),
+                ("PROFILE.md", self.profile_char_limit),
+                ("RULES.md", self.rules_char_limit),
+                ("DREAMS.md", None),
+            ]
+            core_files: list[dict[str, Any]] = []
+            for fname, cap in core_specs:
+                content = self._read_core_file(fname)
+                core_files.append(
+                    {
+                        "name": fname,
+                        "content": content,
+                        "length": len(content),
+                        "limit": cap,
+                        "hash": _sha256_text(content),
+                    }
+                )
+
+            memories = self.list_memories(include_expired=True, limit=150)
+            tag_counts: dict[str, int] = {}
+            expired_count = 0
+            for m in memories:
+                if m.get("expired"):
+                    expired_count += 1
+                for t in m["tags"]:
+                    tag_counts[t] = tag_counts.get(t, 0) + 1
+
+            intent_rows = conn.execute(
+                "SELECT * FROM standing_intents ORDER BY created_at DESC LIMIT 100"
+            ).fetchall()
+            intents = [
+                {
+                    "id": str(r["id"]),
+                    "title": str(r["title"]),
+                    "content": str(r["content"]),
+                    "trigger_type": str(r["trigger_type"]),
+                    "trigger_at": r["trigger_at"],
+                    "keywords": json.loads(r["keywords_json"]),
+                    "tags": json.loads(r["tags_json"]),
+                    "sensitivity": str(r["sensitivity"]),
+                    "status": str(r["status"]),
+                    "cooldown_seconds": int(r["cooldown_seconds"]),
+                    "max_fires": int(r["max_fires"]),
+                    "fire_count": int(r["fire_count"]),
+                    "expires_at": r["expires_at"],
+                }
+                for r in intent_rows
+            ]
+
+            all_records = self.record_query(max_sensitivity="confidential")["records"]
+            domains = sorted({str(r["domain"]) for r in all_records})
+            pack_aggregations: dict[str, Any] = {}
+            for dom in domains:
+                pack_aggregations[dom] = self.record_query(
+                    domain=dom, max_sensitivity="confidential", aggregate=True
+                )["aggregation"]
+
+            inbox_rows = conn.execute(
+                "SELECT * FROM inbox_items ORDER BY created_at DESC LIMIT 30"
+            ).fetchall()
+            inbox_items = [
+                {
+                    "id": str(r["id"]),
+                    "channel": str(r["channel"]),
+                    "item_type": str(r["item_type"]),
+                    "content": str(r["scrubbed_content"]),
+                    "tags": json.loads(r["tags_json"]),
+                    "sensitivity": str(r["sensitivity"]),
+                    "status": str(r["status"]),
+                    "attachment_sha256": r["attachment_sha256"],
+                    "created_at": float(r["created_at"]),
+                }
+                for r in inbox_rows
+            ]
+
+            sess_rows = conn.execute(
+                "SELECT * FROM session_states ORDER BY updated_at DESC LIMIT 50"
+            ).fetchall()
+            sessions = [
+                {
+                    "session_id": str(r["session_id"]),
+                    "mode": str(r["mode"]),
+                    "max_sensitivity": str(r["max_sensitivity"]),
+                    "paused": bool(r["paused"]),
+                    "active_project": r["active_project"],
+                    "updated_at": float(r["updated_at"]),
+                }
+                for r in sess_rows
+            ]
+
+            pending = self.list_pending(status="pending")
+            audit_logs = self.get_audit_logs(limit=40)
+            att_count = int(conn.execute("SELECT COUNT(*) FROM attachments_meta").fetchone()[0])
+
+            return {
+                "home": str(self.home),
+                "generated_at": now_ts,
+                "model_mode": "self_digest" if self.model_adapter is not None else "pure_kernel",
+                "stats": {
+                    "total_memories": len(memories),
+                    "active_memories": len(memories) - expired_count,
+                    "expired_memories": expired_count,
+                    "total_records": len(all_records),
+                    "armed_intents": sum(
+                        1 for i in intents if i["status"] in {"pending", "armed", "fired"}
+                    ),
+                    "pending_edits": len(pending),
+                    "inbox_total": len(inbox_items),
+                    "attachments": att_count,
+                },
+                "core_files": core_files,
+                "tags": dict(sorted(tag_counts.items(), key=lambda kv: (-kv[1], kv[0]))),
+                "memories": memories,
+                "intents": intents,
+                "records": all_records,
+                "pack_aggregations": pack_aggregations,
+                "pending": pending,
+                "inbox": inbox_items,
+                "sessions": sessions,
+                "audit_logs": audit_logs,
+            }
